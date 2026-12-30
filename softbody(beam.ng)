@@ -123,12 +123,13 @@ const DEF_CUSTOM={color:null,finish:'metallic',wheel:0,tire:'sport',height:0,sti
 const TIRES={eco:{n:'Touring',dry:.95,loose:.9},sport:{n:'Sport',dry:1.06,loose:.8},slick:{n:'Racing slick',dry:1.22,loose:.55},allterr:{n:'All-terrain',dry:.92,loose:1.2},mud:{n:'Mud-terrain',dry:.82,loose:1.45},drift:{n:'Drift (hard)',dry:.74,loose:.7}};
 const SURF=[{n:'asphalt',mu:1.0,loose:false,roll:.012},{n:'grass',mu:.68,loose:true,roll:.04},{n:'dirt',mu:.74,loose:true,roll:.03},{n:'sand',mu:.6,loose:true,roll:.09},{n:'mud',mu:.46,loose:true,roll:.16},{n:'rock',mu:.92,loose:true,roll:.02},{n:'concrete',mu:.98,loose:false,roll:.013}];
 
-const PHYS={hz:2000,massMul:1,suspMul:1,structK:1,structD:1,collDamage:1,tireMu:1,gravity:9.81,air:1,deform:1,damageMul:1};
+const PHYS={hz:2000,massMul:1,suspMul:1,structK:1,structD:1,collDamage:1,tireMu:1,gravity:9.81,air:1,deform:1,damageMul:1,detail:'high'};
 /* ===== Node-and-beam softbody physics (no DOM / no three.js dependency) ===== */
 const B_STRUCT=0,B_BRACE=1,B_ARM=2,B_SPRING=3,B_ENGINE=4;
 class Vehicle{
  constructor(spec,cust,opts={}){
   this.spec=spec;this.c=Object.assign({},DEF_CUSTOM,cust);this.opts=opts;this.isPlayer=!!opts.player;
+  this.detail=!!opts.detail;
   this.input={throttle:0,brake:0,steer:0,handbrake:0,clutch:0};
   this.aids={abs:true,tc:true,esc:true};
   this.build();
@@ -151,15 +152,16 @@ class Vehicle{
   const keys=[L/2,...axleZ,-L/2];
   for(const k of [cowl,base,rf,rr]) if(!keys.some(q=>Math.abs(q-k)<.3))keys.push(k);
   keys.sort((a,b)=>b-a);
-  const zs=[keys[0]],gap=Math.max(.72,L/10);
+  const zs=[keys[0]],gap=this.detail?Math.max(.6,L/12):Math.max(.72,L/10);
   for(let i=1;i<keys.length;i++){const a=keys[i-1],b=keys[i],n=Math.max(1,Math.ceil((a-b)/gap));for(let j=1;j<=n;j++)zs.push(lerp(a,b,j/n));}
+  const NX=this.detail?5:3,last=NX-1,mid=last/2;this.NX=NX;
   const stations=zs.map(z=>{const bt=belt(z),top=roofLine(z);return{z,belt:bt,top,roof:top-bt>.22,hw:halfW(z),ids:[]}});
   this.stations=stations;
   const N=[],B=[];this.beamKeys=new Set();
   const addN=(x,y,z,kind)=>{N.push({x,y,z,kind,m:1});return N.length-1};
   stations.forEach((s,i)=>{for(let iy=0;iy<3;iy++){s.ids[iy]=[];if(iy===2&&!s.roof)continue;
     const y=iy===0?floor:iy===1?s.belt:s.top, w=iy===2?s.hw*.82:s.hw*(iy===0?.93:1);
-    for(let ix=0;ix<3;ix++)s.ids[iy][ix]=addN((1-ix)*w,y,s.z,0);}});
+    for(let ix=0;ix<NX;ix++)s.ids[iy][ix]=addN((1-ix/mid)*w,y,s.z,0);}});
   const nLat=N.length;
   const frontZ=axleZ[0], rearZ=axleZ[1];
   const rearEngine=['Supercar','Hypercar'].includes(S.cat)||S.id==='dune'||S.id==='metro';
@@ -188,17 +190,17 @@ class Vehicle{
     const mr=N[a].m*N[b].m/(N[a].m+N[b].m),k=om*om*mr*kf*(S.style==='semi'&&type!==B_ENGINE?2.6:1),len=dist(a,b);
     B.push({a,b,type,k,d:2*.17*Math.sqrt(k*mr),rest:len,yield:y,brk,len});return B.length-1};
   const zoneYield=z=>(z<frontZ-.25&&z>rearZ+.25&&!['van','box','bus','semi'].includes(S.style))?.085*strength:(['bus','box','semi','van'].includes(S.style)&&z<cowl&&z>rearZ)?.06*strength:.028*strength;
-  const link=(sa,sb,braces)=>{for(let y1=0;y1<3;y1++)for(let x1=0;x1<3;x1++){const a=sa.ids[y1][x1];if(a===undefined)continue;
-      for(let y2=0;y2<3;y2++)for(let x2=0;x2<3;x2++){const b=sb.ids[y2][x2];if(b===undefined)continue;
+  const link=(sa,sb,braces)=>{for(let y1=0;y1<3;y1++)for(let x1=0;x1<NX;x1++){const a=sa.ids[y1][x1];if(a===undefined)continue;
+      for(let y2=0;y2<3;y2++)for(let x2=0;x2<NX;x2++){const b=sb.ids[y2][x2];if(b===undefined)continue;
         if(!braces&&Math.abs(x1-x2)<=1&&Math.abs(y1-y2)<=1){addB(a,b,B_STRUCT,1,zoneYield((sa.z+sb.z)/2)*(x1!==x2?(y1>0||y2>0?.3:.45):1));}
         if(braces&&x1===x2&&(y1===y2||(y1<2&&y2<2)))addB(a,b,B_BRACE,y1===y2?.6:.45,zoneYield((sa.z+sb.z)/2)*1.15);}}};
   stations.forEach((s,i)=>{link(s,s,false);if(i+1<stations.length)link(s,stations[i+1],false);if(i+2<stations.length)link(s,stations[i+2],true);
-    for(let y=0;y<3;y++)addB(s.ids[y][0],s.ids[y][2],B_BRACE,.6,zoneYield(s.z)*(y?.3:.45));});
+    for(let y=0;y<3;y++){addB(s.ids[y][0],s.ids[y][last],B_BRACE,.6,zoneYield(s.z)*(y?.3:.45));if(NX>3){addB(s.ids[y][0],s.ids[y][mid],B_BRACE,.45,zoneYield(s.z)*(y?.3:.45));addB(s.ids[y][mid],s.ids[y][last],B_BRACE,.45,zoneYield(s.z)*(y?.3:.45))}}});
   /* windshield / rear glass stiffeners: roof nodes down to next belt nodes */
-  stations.forEach((s,i)=>{if(!s.roof)return;for(const j of[i-1,i+1,i-2,i+2]){const t=stations[j];if(t&&!t.roof)for(let x=0;x<3;x++){addB(s.ids[2][x],t.ids[1][x],B_STRUCT,.8,.06*strength);addB(s.ids[2][x],t.ids[0][x],B_BRACE,.4,.06*strength)}}});
+  stations.forEach((s,i)=>{if(!s.roof)return;for(const j of[i-1,i+1,i-2,i+2]){const t=stations[j];if(t&&!t.roof)for(let x=0;x<NX;x++){addB(s.ids[2][x],t.ids[1][x],B_STRUCT,.8,.06*strength);addB(s.ids[2][x],t.ids[0][x],B_BRACE,.4,.06*strength)}}});
   /* engine mounts */
   const near=stations.map((s,i)=>[Math.abs(s.z-ez),i]).sort((a,b)=>a[0]-b[0]).slice(0,3).map(q=>q[1]);
-  for(const e of eng)for(const i of near){const s=stations[i];for(let x=0;x<3;x++){addB(e,s.ids[0][x],B_ENGINE,.8,.05);if(x!==1)addB(e,s.ids[1][x],B_ENGINE,.5,.05)}}
+  for(const e of eng)for(const i of near){const s=stations[i];for(let x=0;x<NX;x++){addB(e,s.ids[0][x],B_ENGINE,.8,.05);if(x!==mid)addB(e,s.ids[1][x],B_ENGINE,.5,.05)}}
   addB(eng[0],eng[1],B_ENGINE,1.5,.1);
   this.nLat=nLat;
   /* suspension: two hinge arms to the floor centreline + spring/damper strut */
@@ -209,8 +211,8 @@ class Vehicle{
   for(const w of this.wheels){
     const si=stations.findIndex(s=>Math.abs(s.z-w.z)<.01);
     const sf=stations[si-1],sr=stations[si+1],st=stations[si];
-    w.anchorF=sf.ids[0][1];w.anchorR=sr.ids[0][1];
-    w.top=st.ids[1][w.side>0?0:2];w.sideL=st.ids[0][0];w.sideR=st.ids[0][2];
+    w.anchorF=sf.ids[0][mid];w.anchorR=sr.ids[0][mid];
+    w.top=st.ids[1][w.side>0?0:last];w.sideL=st.ids[0][0];w.sideR=st.ids[0][last];
     const armK=330*330*hubM;
     for(const [key,an] of[['armF',w.anchorF],['armR',w.anchorR]]){const len=dist(w.hub,an);w[key]=B.length;B.push({a:w.hub,b:an,type:B_ARM,k:armK,d:2*.25*Math.sqrt(armK*hubM),rest:len,len,yield:.022*strength,brk:1.3});}
     const h=N[w.hub],t=N[w.top],A=N[w.anchorF];
@@ -241,7 +243,7 @@ class Vehicle{
   this.buildDrivetrain();
  }
  buildHull(){
-  const st=this.stations,tris=[];const loc=this.local;
+  const st=this.stations,tris=[];const loc=this.local,last=this.NX-1;
   const top=(s,x)=>s.roof?s.ids[2][x]:s.ids[1][x];
   const quad=(a,b,c,d,ox,oy,oz)=>{for(let t of[[a,b,c],[a,c,d]]){if(new Set(t).size<3)continue;const [p,q,r]=t.map(i=>loc[i]);
       const ux=q[0]-p[0],uy=q[1]-p[1],uz=q[2]-p[2],vx=r[0]-p[0],vy=r[1]-p[1],vz=r[2]-p[2];
@@ -249,9 +251,9 @@ class Vehicle{
       if(Math.hypot(nx,ny,nz)<1e-5)continue;
       tris.push(nx*ox+ny*oy+nz*oz<0?[t[0],t[2],t[1]]:t);}};
   for(let i=0;i<st.length-1;i++){const a=st[i],b=st[i+1];
-    for(let x=0;x<2;x++){quad(a.ids[0][x],a.ids[0][x+1],b.ids[0][x+1],b.ids[0][x],0,-1,0);quad(top(a,x),top(a,x+1),top(b,x+1),top(b,x),0,1,0);}
-    for(const [x,o] of[[0,1],[2,-1]]){quad(a.ids[0][x],b.ids[0][x],b.ids[1][x],a.ids[1][x],o,0,0);if(a.roof||b.roof)quad(a.ids[1][x],b.ids[1][x],top(b,x),top(a,x),o,0,0);}}
-  for(const [s,o] of[[st[0],1],[st[st.length-1],-1]])for(let x=0;x<2;x++){quad(s.ids[0][x],s.ids[0][x+1],s.ids[1][x+1],s.ids[1][x],0,0,o);if(s.roof)quad(s.ids[1][x],s.ids[1][x+1],s.ids[2][x+1],s.ids[2][x],0,0,o);}
+    for(let x=0;x<last;x++){quad(a.ids[0][x],a.ids[0][x+1],b.ids[0][x+1],b.ids[0][x],0,-1,0);quad(top(a,x),top(a,x+1),top(b,x+1),top(b,x),0,1,0);}
+    for(const [x,o] of[[0,1],[last,-1]]){quad(a.ids[0][x],b.ids[0][x],b.ids[1][x],a.ids[1][x],o,0,0);if(a.roof||b.roof)quad(a.ids[1][x],b.ids[1][x],top(b,x),top(a,x),o,0,0);}}
+  for(const [s,o] of[[st[0],1],[st[st.length-1],-1]])for(let x=0;x<last;x++){quad(s.ids[0][x],s.ids[0][x+1],s.ids[1][x+1],s.ids[1][x],0,0,o);if(s.roof)quad(s.ids[1][x],s.ids[1][x+1],s.ids[2][x+1],s.ids[2][x],0,0,o);}
   this.tris=tris;
   const ext=new Set();for(const t of tris)for(let j=0;j<3;j++){const a=t[j],b=t[(j+1)%3];ext.add(a<b?a*4096+b:b*4096+a)}
   this.extBeams=[...ext].map(k=>[Math.floor(k/4096),k%4096]);
@@ -274,7 +276,7 @@ class Vehicle{
   this.brest.set(this.brest0);this.broken.fill(0);this.nodeStrain.fill(0);
   for(const w of this.wheels){Object.assign(w,{omega:0,spin:0,steerA:0,contact:false,fzv:0,temp:30,wear:w.wear&&false||0,dmg:0,burst:false,brakeDmg:0,slipX:0,slipY:0,comp:0,toe:0,camber:0,detached:false,surf:0,cx:0,cy:0,cz:0,flong:0,flat:0})}
   this.rpm=this.idle;this.we=this.idle*Math.PI/30;this.gear=this.opts.startGear!==undefined?this.opts.startGear:1;this.shiftT=0;this.shiftCool=0;this.stalled=false;
-  this.temp=80;this.crushed=false;this.engineDmg=0;this.transDmg=0;this.coolDmg=0;this.hydro=0;
+  this.temp=80;this.gValid=false;this.crushed=false;this.engineDmg=0;this.transDmg=0;this.coolDmg=0;this.hydro=0;
   this.steerAngle=0;this.sleeping=false;this.stillT=0;this.tcCut=1;this.damageVersion=(this.damageVersion||0)+1;
   this.impacts=[];this.maxImpact=0;this.speed=0;this.gForce=0;this._lv=[0,0,0];this.dam={cosmetic:0,structural:0,engine:0,transmission:0,suspension:0,tire:0,brake:0,steering:0,cooling:0};
   this.f=[sn,0,cs];this.u=[0,1,0];this.l=[cs,0,-sn];this.cx=x;this.cy=y+.6;this.cz=z;
@@ -284,7 +286,7 @@ class Vehicle{
  updateFrame(){
   if(!this._fr){const st=this.stations,fz=this.shape.axleZ[0],rz=this.shape.axleZ[1];
     const A=[],C=[],Lf=[],Rt=[];
-    st.forEach(s=>{if(s.z<=fz+.05&&s.z>=rz-.05){for(const iy of[0,1]){const ids=s.ids[iy];Lf.push(ids[0]);Rt.push(ids[2]);if(iy===0)(s.z>(fz+rz)/2?A:C).push(...ids)}}});
+    st.forEach(s=>{if(s.z<=fz+.05&&s.z>=rz-.05){for(const iy of[0,1]){const ids=s.ids[iy];Lf.push(ids[0]);Rt.push(ids[ids.length-1]);if(iy===0)(s.z>(fz+rz)/2?A:C).push(...ids)}}});
     let ox=0,oy=0,oz=0;const all=[...A,...C];for(const i of all){ox+=this.local[i][0];oy+=this.local[i][1];oz+=this.local[i][2]}
     this._fr={A,C,Lf,Rt,all,o:[ox/all.length,oy/all.length,oz/all.length]};}
   const F=this._fr;
@@ -664,6 +666,87 @@ class PhysWorld{
     }
   }
  }
+ /* ---- impenetrability: a point may never cross a surface between one substep and the next ----
+   Every point keeps its last legal position; the move from there to the new position is swept
+   against the world, so speed, stiff beams or other cars cannot push anything through. */
+ sweepBox(o,x0,y0,z0,p,ix){
+  const c=o.c,s=o.s,hx=o.hx+ix,hy=o.hy,hz=o.hz+ix;
+  let ox=x0-o.x,oz=z0-o.z;const a=[ox*c-oz*s,y0-o.y,ox*s+oz*c];
+  ox=p[0]-o.x;oz=p[2]-o.z;const b=[ox*c-oz*s,p[1]-o.y,ox*s+oz*c],h=[hx,hy,hz];
+  for(let k=0;k<3;k++)if((a[k]>=h[k]&&b[k]>=h[k])||(a[k]<=-h[k]&&b[k]<=-h[k]))return null;
+  let ax=-1,sg=0,te=-1,tx=1;
+  for(let k=0;k<3;k++){const d=b[k]-a[k];if(Math.abs(d)<1e-12){if(Math.abs(a[k])>=h[k])return null;continue}
+    let t0=(-h[k]-a[k])/d,t1=(h[k]-a[k])/d,sgn=-1;if(t0>t1){const q=t0;t0=t1;t1=q;sgn=1}
+    if(t0>te){te=t0;ax=k;sg=sgn}if(t1<tx)tx=t1}
+  if(te>tx)return null;
+  if(te<0){ /* began inside: leave by the nearest face */
+    if(Math.abs(b[0])>=hx||Math.abs(b[1])>=hy||Math.abs(b[2])>=hz)return null;
+    let best=1e9;for(let k=0;k<3;k++){const d=h[k]-Math.abs(b[k]);if(d<best){best=d;ax=k;sg=b[k]<0?-1:1}}}
+  else if(te>1)return null;
+  b[ax]=sg*(h[ax]+.002);
+  p[0]=o.x+b[0]*c+b[2]*s;p[1]=o.y+b[1];p[2]=o.z-b[0]*s+b[2]*c;
+  return ax===0?[sg*c,0,-sg*s]:ax===1?[0,sg,0]:[sg*s,0,sg*c];
+ }
+ sweepCyl(o,x0,y0,z0,p,pad){
+  if(o.dead||o.brk||Math.min(p[1],y0)>o.y1||Math.max(p[1],y0)<o.y0)return null;
+  const R=o.r+pad,ex=p[0]-x0,ez=p[2]-z0,L=ex*ex+ez*ez,t=L>1e-12?clamp(((o.x-x0)*ex+(o.z-z0)*ez)/L,0,1):0;
+  if(Math.hypot(x0+ex*t-o.x,z0+ez*t-o.z)>=R)return null;
+  let nx=x0-o.x,nz=z0-o.z;if(Math.hypot(nx,nz)<R-.001){nx=p[0]-o.x;nz=p[2]-o.z}
+  if((p[0]-o.x)*nx+(p[2]-o.z)*nz>0){nx=p[0]-o.x;nz=p[2]-o.z}
+  const d=Math.hypot(nx,nz)||1;nx/=d;nz/=d;
+  const rx=p[0]-o.x,rz=p[2]-o.z,al=rx*nx+rz*nz,tg=rx*-nz+rz*nx,keep=Math.max(al,Math.sqrt(Math.max(0,(R+.002)**2-tg*tg)));
+  p[0]=o.x+nx*keep-nz*tg;p[2]=o.z+nz*keep+nx*tg;return[nx,0,nz];
+ }
+ /* corrects p=[x,y,z] given the previous legal position; returns the contact normals */
+ sweep(near,x0,y0,z0,p,pad=0,side=0){
+  const out=[];
+  const g=this.floorAt(p[0],p[2],Math.max(p[1],y0)+.25)+.012+pad;
+  if(p[1]<g){
+    /* entering the side of a ramp or wedge is a wall, not a floor */
+    if(this.ramps.length&&y0<g-.35&&this.floorAt(x0,z0,y0+.25)<g-.35){const n=[x0-p[0],0,z0-p[2]],d=Math.hypot(n[0],n[2])||1;p[0]=x0;p[2]=z0;out.push([n[0]/d,0,n[2]/d])}
+    else{p[1]=g;out.push([0,1,0])}}
+  for(let pass=0;pass<2;pass++){let hit=false;
+    for(const o of near){const n=o.t===0?this.sweepBox(o,x0,y0,z0,p,side&&y0<o.y+o.hy-.12?side:0):o.t===1?this.sweepCyl(o,x0,y0,z0,p,pad):null;if(n){out.push(n);hit=true}}
+    if(!hit)break;
+    if(pass===1){p[0]=x0;p[1]=y0;p[2]=z0}}
+  return out;
+ }
+ guard(v,s){
+  const n=v.n,px=v.px,py=v.py,pz=v.pz;
+  if(!v.gx||v.gx.length!==n){v.gx=new Float64Array(n);v.gy=new Float64Array(n);v.gz=new Float64Array(n);v.gValid=false}
+  const gx=v.gx,gy=v.gy,gz=v.gz;
+  if(v.gValid){
+    const near=v.near||[],p=[0,0,0];
+    /* edges first: a wall end or post must not slip between two nodes into a panel */
+    if((s&3)===0)for(const o of near)if(o.t===0&&Math.hypot(o.x-v.cx,o.z-v.cz)<o.r+(v.radius||6))this.edgeBox(v,o);
+    for(let i=0;i<n;i++){
+      p[0]=px[i];p[1]=py[i];p[2]=pz[i];
+      if(Math.abs(p[0]-gx[i])+Math.abs(p[2]-gz[i])>3)continue; /* deliberate teleport */
+      const hub=v.kind[i]===2;
+      const c=this.sweep(near,gx[i],gy[i],gz[i],p,hub?.04:0,hub?v.wheels[0].R*.45:0);
+      if(c.length){px[i]=p[0];py[i]=p[1];pz[i]=p[2];
+        for(const [nx,ny,nz] of c){const vn=v.vx[i]*nx+v.vy[i]*ny+v.vz[i]*nz;if(vn<0){v.vx[i]-=vn*nx;v.vy[i]-=vn*ny;v.vz[i]-=vn*nz;this.impact(v,i,-vn)}}}
+    }
+  }
+  for(let i=0;i<n;i++){gx[i]=px[i];gy[i]=py[i];gz[i]=pz[i]}
+  v.gValid=true;
+ }
+ edgeBox(v,o){
+  const c=o.c,s=o.s,h=[o.hx,o.hy,o.hz],A=[0,0,0],B=[0,0,0];
+  for(const [i,j] of v.extBeams){
+    let x=v.px[i]-o.x,z=v.pz[i]-o.z;A[0]=x*c-z*s;A[1]=v.py[i]-o.y;A[2]=x*s+z*c;
+    x=v.px[j]-o.x;z=v.pz[j]-o.z;B[0]=x*c-z*s;B[1]=v.py[j]-o.y;B[2]=x*s+z*c;
+    let t0=0,t1=1;
+    for(let k=0;k<3;k++){const d=B[k]-A[k];if(Math.abs(d)<1e-12){if(Math.abs(A[k])>=h[k]){t0=2;break}continue}
+      let a=(-h[k]-A[k])/d,b=(h[k]-A[k])/d;if(a>b){const q=a;a=b;b=q}if(a>t0)t0=a;if(b<t1)t1=b}
+    if(t0>=t1||t0<=0||t1>=1)continue;
+    const t=(t0+t1)/2;let ax=0,best=1e9,sg=1;
+    for(let k=0;k<3;k++){const q=A[k]+(B[k]-A[k])*t,d=h[k]-Math.abs(q);if(d<best){best=d;ax=k;sg=q<0?-1:1}}
+    const nx=ax===0?sg*c:ax===2?sg*s:0,ny=ax===1?sg:0,nz=ax===0?-sg*s:ax===2?sg*c:0,push=Math.min(best,.05),q=(1-t)*(1-t)+t*t;
+    for(const [k,w] of[[i,(1-t)/q],[j,t/q]]){v.px[k]+=nx*push*w;v.py[k]+=ny*push*w;v.pz[k]+=nz*push*w;
+      const vn=v.vx[k]*nx+v.vy[k]*ny+v.vz[k]*nz;if(vn<0){const f=Math.min(1,w);v.vx[k]-=vn*nx*f;v.vy[k]-=vn*ny*f;v.vz[k]-=vn*nz*f;this.impact(v,k,-vn)}}
+  }
+ }
  /* ---- powered machines: presses and compactors ---- */
  addMachine(name,plates){const m={name,plates,state:'idle',stage:0,hold:0};for(const p of plates){p.p=0;p.v=[0,0,0];p.x=p.home[0];p.y=p.home[1];p.z=p.home[2]}this.machines.push(m);return m}
  runMachine(m,cmd){if(cmd==='run'){if(m.state!=='closing'){m.state='closing';m.stage=0}}else if(cmd==='open'){m.state='opening'}else m.state='idle'}
@@ -760,9 +843,10 @@ class PhysWorld{
   for(let s=0;s<steps;s++){
     this.tick++;if(this.machines.length)this.stepMachines(dt);
     for(const v of V){if(v.sleeping)continue;v.updateFrame();v.step(dt,this)}
-    if((s&1)===0)for(let i=0;i<V.length;i++)for(let j=i+1;j<V.length;j++){const a=V[i],b=V[j];
+    for(let i=0;i<V.length;i++)for(let j=i+1;j<V.length;j++){const a=V[i],b=V[j];if((s&1)&&Math.abs((a.mvx||0)-(b.mvx||0))+Math.abs((a.mvz||0)-(b.mvz||0))<60)continue;
       const dx=a.cx-b.cx,dz=a.cz-b.cz,r=a.radius+b.radius+.6;if(dx*dx+dz*dz>r*r||Math.abs(a.cy-b.cy)>5)continue;
       if(a.sleeping&&b.sleeping)continue;this.pair(a,b);this.pair(b,a)}
+   for(const v of V)if(!v.sleeping)this.guard(v,s);
    if(this.ragdolls.length&&(this.ragAcc+=dt)>=1/240){this.stepRagdolls(this.ragAcc);this.ragAcc=0}
   }
   for(const v of V){
@@ -789,7 +873,10 @@ function vehicleMats(spec,c){
  const f=c.finish;
  const paint=new THREE.MeshPhysicalMaterial({color:col,metalness:f==='metallic'?.6:f==='matte'?.15:.1,roughness:f==='matte'?.75:f==='metallic'?.32:.22,clearcoat:f==='matte'?0:1,clearcoatRoughness:.06,vertexColors:true,side:THREE.DoubleSide});
  const glass=new THREE.MeshPhysicalMaterial({color:new THREE.Color(.03,.06,.08),metalness:.1,roughness:.03,transparent:true,opacity:.25+c.tint*.7,side:THREE.DoubleSide,vertexColors:true,depthWrite:false});
+ const std=(k,color,rough,metal)=>mat(k,()=>new THREE.MeshStandardMaterial({color:new THREE.Color(color).convertSRGBToLinear(),roughness:rough,metalness:metal,vertexColors:true,side:THREE.DoubleSide}));
  return{paint,glass,
+  cast:std('m_cast',0x55595f,.6,.45),alloy:std('m_alloy',0xaaafb5,.42,.6),steel:std('m_steel',0x70757c,.38,.7),rust:std('m_rust',0x80553c,.55,.5),
+  accent:std('m_accent',0xb5160f,.45,.25),rubber:std('m_rubber',0x18181a,.85,0),carpet:std('m_carpet',0x1c1d22,1,0),screen:std('m_screen',0x10395a,.15,.2),
   dark:mat('dark',()=>new THREE.MeshStandardMaterial({color:0x0b0c0d,roughness:.8,vertexColors:true,side:THREE.DoubleSide})),
   trim:mat('trim',()=>new THREE.MeshStandardMaterial({color:0x1a1b1e,roughness:.55,metalness:.2,vertexColors:true,side:THREE.DoubleSide})),
   chrome:mat('chrome',()=>new THREE.MeshStandardMaterial({color:0xd8dade,roughness:.15,metalness:1,vertexColors:true,side:THREE.DoubleSide})),
@@ -813,10 +900,10 @@ class VehicleView{
   const upper=y>belt&&(A.roof||B.roof);let s,l0,l1;
   if(upper){const H=lerp(A.roof?A.top-A.belt:0,B.roof?B.top-B.belt:0,clamp(t,0,1));s=clamp((y-belt)/Math.max(.2,H),0,1.4);l0=1;l1=2}
   else{s=clamp((y-floor)/Math.max(.1,belt-floor),-.4,1.5);l0=0;l1=1}
-  const side=x>=0?0:2, wAt=lerp(Math.abs(loc[(upper?A.ids[1]:A.ids[0])[0]][0]),Math.abs(loc[(upper?B.ids[1]:B.ids[0])[0]][0]),clamp(t,0,1));
-  const u=clamp(Math.abs(x)/Math.max(.2,wAt),0,1.15);
+  const last=v.NX-1,mid=last/2, wAt=lerp(Math.abs(loc[(upper?A.ids[1]:A.ids[0])[0]][0]),Math.abs(loc[(upper?B.ids[1]:B.ids[0])[0]][0]),clamp(t,0,1));
+  const cc=(1-clamp(x/Math.max(.2,wAt),-1.15,1.15))*mid,c0=clamp(Math.floor(cc),0,last-1),fr=cc-c0;
   const id=[],w=[];
-  for(const [S,wt] of[[A,1-t],[B,t]])for(const [lv,wv] of[[l0,1-s],[l1,s]])for(const [col,wu] of[[1,1-u],[side,u]]){
+  for(const [S,wt] of[[A,1-t],[B,t]])for(const [lv,wv] of[[l0,1-s],[l1,s]])for(const [col,wu] of[[c0,1-fr],[c0+1,fr]]){
     const ids=S.ids[lv].length?S.ids[lv]:S.ids[1];id.push(ids[col]);w.push(wt*wv*wu)}
   let rx=x,ry=y,rz=z;for(let i=0;i<8;i++){const p=loc[id[i]];rx-=w[i]*p[0];ry-=w[i]*p[1];rz-=w[i]*p[2]}
   return{id,w,r:[rx,ry,rz]};
@@ -905,13 +992,9 @@ class VehicleView{
   }
   /* underside and interior */
   this.grid('floor','dark',8,Math.max(10,Math.ceil(L/.25)),(a,b)=>{const z=lerp(tail+.05,nose-.05,b);return[(a*2-1)*hw(z)*.86,floor+.015,z]});
-  if(!semi&&!boxy)this.box('engine','trim',0,floor+.3,v.rearEngine?sh.axleZ[1]+.45:Math.min(sh.axleZ[0],L/2-.7),.6,.34,.62);
-  const dz=cowl-.22;
-  this.box('inside','trim',0,belt(cowl)-.11,dz,hw(cowl)*1.7,.2,.36);
-  const seatZ=cowl-1.0;const seatX=Math.min(.42,S.W*.21);
+  const seatZ=cowl-1.0,seatX=Math.min(.42,S.W*.21);
   this.seat=[seatX,Math.min(belt(cowl)+.27,hR-.14),seatZ];
-  const rows=style==='bus'?Math.floor((seatZ-tail-.8)/.95):['Sedan','SUV','Rally'].includes(S.cat)?2:1;
-  for(let r=0;r<rows;r++)for(const sx of[1,-1]){const z=seatZ-r*.92;if(z<base+.2&&!pickup)continue;this.box('inside','seat',sx*seatX,floor+.3,z,.46,.13,.5);this.box('inside','seat',sx*seatX,floor+.66,z-.25,.46,.62,.13,-.14)}
+  this.buildMechanicals();this.buildCabin();
   /* lights, grille, plates */
   const ny=belt(nose)-.1;
   for(const sx of[1,-1]){this.box(sx>0?'headL':'headR','head',sx*hw(nose)*.69,ny,nose+.005,hw(nose)*.4,.11,.07);this.box(sx>0?'tailL':'tailR','tail',sx*hw(tail)*.72,belt(tail)-.13,tail-.005,hw(tail)*.34,.11,.06)}
@@ -1003,7 +1086,7 @@ class VehicleView{
   }
  }
  /* mean plastic strain of the nodes in a region of the lattice */
- region(z0,z1,side){const v=this.v;let s=0,n=0;for(const st of v.stations){if(st.z>z0+.01||st.z<z1-.01)continue;for(const ids of st.ids)for(let x=0;x<ids.length;x++){if(side===1&&x!==0)continue;if(side===-1&&x!==2)continue;s+=v.nodeStrain[ids[x]];n++}}return s/(n||1)}
+ region(z0,z1,side){const v=this.v;let s=0,n=0;for(const st of v.stations){if(st.z>z0+.01||st.z<z1-.01)continue;for(const ids of st.ids)for(let x=0;x<ids.length;x++){if(side===1&&x!==0)continue;if(side===-1&&x!==ids.length-1)continue;s+=v.nodeStrain[ids[x]];n++}}return s/(n||1)}
  checkParts(fx){
   const v=this.v,sh=v.shape,L=v.spec.L,front=this.region(L/2,sh.axleZ[0]-.2),rear=this.region(sh.axleZ[1]+.2,-L/2),lf=this.region(sh.cowl+.4,sh.base,1),rt=this.region(sh.cowl+.4,sh.base,-1);
   this.pop=clamp((front-.035)*9,0,1);this.trunkPop=clamp((rear-.04)*8,0,1);
@@ -1015,15 +1098,16 @@ class VehicleView{
   g('windshield',Math.max(top,front*.5),.035);g('rearglass',Math.max(top,rear*.6),.035);g('glassL',lf,.04);g('glassR',rt,.04);
  }
  broke(part){if(this.shattered[part])return;this.shattered[part]=true;for(const key in this.parts){const p=this.parts[key];if(p.part===part)p.mesh.material=sharedMats.dark}}
- reset(){for(const d of this.debris){this.scene.remove(d.m);d.m.geometry.dispose()}this.debris=[];this.detached={};this.shattered={};this.pop=this.trunkPop=0;for(const key in this.parts){const p=this.parts[key];p.mesh.visible=true;p.mesh.material=this.mats[p.material]}this.lastVersion=-1}
+ reset(){for(const d of this.debris){this.scene.remove(d.m);d.m.geometry.dispose()}this.debris=[];this.detached={};this.shattered={};this.pop=this.trunkPop=0;this.opening=false;this.openAmt=0;for(const key in this.parts){const p=this.parts[key];p.mesh.visible=true;p.mesh.material=this.mats[p.material]}this.lastVersion=-1}
  update(dt,force,fx,world){
   const v=this.v;
   for(const d of this.debris){if(d.rest)continue;d.v.y-=PHYS.gravity*dt;d.m.position.addScaledVector(d.v,dt);d.m.rotation.x+=d.w.x*dt;d.m.rotation.y+=d.w.y*dt;d.m.rotation.z+=d.w.z*dt;
     const g=world?world.floorAt(d.m.position.x,d.m.position.z,d.m.position.y+1):0;if(d.m.position.y<g+.12){d.m.position.y=g+.12;if(Math.abs(d.v.y)<1.2&&d.v.lengthSq()<2){d.rest=true}d.v.y=Math.abs(d.v.y)*.3;d.v.x*=.75;d.v.z*=.75;d.w.multiplyScalar(.6)}}
-  if(v.sleeping&&!force&&this.lastVersion===v.damageVersion)return;
+  const want=this.opening?1:0,was=this.openAmt||0;this.openAmt=clamp(was+clamp(want-was,-dt*1.6,dt*1.6),0,1);const open=this.openAmt,moving=open!==was;
+  if(v.sleeping&&!force&&!moving&&this.lastVersion===v.damageVersion)return;
   if(this.lastVersion!==v.damageVersion){v.assess();this.checkParts(fx);this.lastVersion=v.damageVersion;this.colorDirty=true}
   const {l,u,f}=v,px=v.px,py=v.py,pz=v.pz,S=v.nodeStrain,intensity=PHYS.deform;
-  for(const key in this.parts){const p=this.parts[key];if(!p.mesh.visible)continue;
+  for(const key in this.parts){const p=this.parts[key];if(!p.mesh.visible&&!(p.material==='glass'&&!this.shattered[p.part]&&!this.detached[p.part]))continue;
     const g=p.mesh.geometry,arr=g.attributes.position.array,col=g.attributes.color.array,n=arr.length/3,id=p.id,w=p.w;
     for(let i=0;i<n;i++){let x=0,y=0,z=0,s=0;const o=i*8;
       for(let k=0;k<8;k++){const a=id[o+k],q=w[o+k];x+=q*px[a];y+=q*py[a];z+=q*pz[a];s+=q*S[a]}
@@ -1033,9 +1117,13 @@ class VehicleView{
       arr[i*3]=x;arr[i*3+1]=y;arr[i*3+2]=z;
       if(this.colorDirty){const c=s>.015?1-clamp((s-.015)*5,0,.75)*(p.sh[i]>.55?1:.3):1;col[i*3]=col[i*3+1]=col[i*3+2]=c}
     }
-    const amt=p.part==='hood'?this.pop:p.part==='trunk'?this.trunkPop:0;
+    const amt=p.part==='hood'?Math.max(this.pop,open*1.5):p.part==='trunk'?Math.max(this.trunkPop,open*1.5):0;
     if(amt>0){const sh=v.shape,hz=p.part==='hood'?sh.cowl:sh.base,h=v.world([0,sh.belt(hz),hz]),sign=p.part==='hood'?1:-1;
       for(let i=0;i<n;i++){const dx=arr[i*3]-h[0],dy=arr[i*3+1]-h[1],dz=arr[i*3+2]-h[2],along=(dx*f[0]+dy*f[1]+dz*f[2])*sign;if(along>0){const lift=along*amt*.55;arr[i*3]+=u[0]*lift;arr[i*3+1]+=u[1]*lift;arr[i*3+2]+=u[2]*lift}}}
+    if(open>0){const side=p.part.endsWith('doorL')?1:p.part.endsWith('doorR')?-1:0;
+      if(side){const sh=v.shape,doorF=sh.cowl-.08,hz=p.part.startsWith('rear')?doorF-Math.min(1.1,doorF-sh.base-.15):doorF;swing(arr,n,v.world([side*sh.halfW(hz),sh.floor,hz]),u,side*open*1.05)}}
+    if(p.material==='glass'&&(p.part==='glassL'||p.part==='glassR'))p.mesh.visible=!this.shattered[p.part]&&open<.05;
+    if(world&&!v.sleeping||force)clipToWorld(arr,n,v,world);
     g.attributes.position.needsUpdate=true;if(this.colorDirty)g.attributes.color.needsUpdate=true;g.computeVertexNormals();
   }
   this.colorDirty=false;
@@ -1055,8 +1143,161 @@ class VehicleView{
  }
  dispose(){this.reset();this.scene.remove(this.group);this.group.traverse(o=>{if(o.geometry)o.geometry.dispose()});this.mats.paint.dispose();this.mats.glass.dispose();this.mats.head.dispose();this.mats.tail.dispose();this.mats.plate.map.dispose();this.mats.plate.dispose()}
 }
+/* rotate vertices about a hinge point around the car's up axis (opening doors) */
+function swing(arr,n,h,u,ang){const c=Math.cos(ang),s=Math.sin(ang),[ux,uy,uz]=u;
+  for(let i=0;i<n;i++){const x=arr[i*3]-h[0],y=arr[i*3+1]-h[1],z=arr[i*3+2]-h[2],d=(ux*x+uy*y+uz*z)*(1-c);
+    arr[i*3]=h[0]+x*c+(uy*z-uz*y)*s+ux*d;arr[i*3+1]=h[1]+y*c+(uz*x-ux*z)*s+uy*d;arr[i*3+2]=h[2]+z*c+(ux*y-uy*x)*s+uz*d}}
+/* skinned bodywork is never drawn below the ground or inside a wall: stray vertices are moved to the face on the car's side */
+function clipToWorld(arr,n,v,world){
+  if(!world)return;
+  const boxes=(v.near||[]).filter(o=>o.t===0),flat=!world.ramps.length;
+  const low=world.floorAt(v.cx,v.cz,v.cy+1)+1.6,checkFloor=v.cy-1.6<low;
+  for(let i=0;i<n;i++){let x=arr[i*3],y=arr[i*3+1],z=arr[i*3+2];
+    if(checkFloor&&y<v.cy+.3){const g=flat?world.heightAt(x,z):world.floorAt(x,z,y+.35);if(y<g+.004)arr[i*3+1]=y=g+.004}
+    for(const o of boxes){const dy=y-o.y;if(dy>=o.hy||dy<=-o.hy)continue;
+      const ox=x-o.x,oz=z-o.z,lx=ox*o.c-oz*o.s,lz=ox*o.s+oz*o.c;if(lx>=o.hx||lx<=-o.hx||lz>=o.hz||lz<=-o.hz)continue;
+      const cx=v.cx-o.x,cz=v.cz-o.z,clx=cx*o.c-cz*o.s,clz=cx*o.s+cz*o.c,ex=Math.abs(clx)-o.hx,ez=Math.abs(clz)-o.hz,ey=Math.abs(v.cy-o.y)-o.hy;
+      if(ey>ex&&ey>ez){arr[i*3+1]=y=o.y+(v.cy<o.y?-1:1)*(o.hy+.004);continue}
+      let nx=lx,nz=lz;if(ex>=ez)nx=Math.sign(clx||1)*(o.hx+.004);else nz=Math.sign(clz||1)*(o.hz+.004);
+      arr[i*3]=x=o.x+nx*o.c+nz*o.s;arr[i*3+2]=z=o.z-nx*o.s+nz*o.c}
+  }
+}
 let _va,_vb,_vc,_up,_fwd,_right,_q,_q2,_m;
 function initVisualTemps(){_va=new THREE.Vector3();_vb=new THREE.Vector3();_vc=new THREE.Vector3();_up=new THREE.Vector3(0,1,0);_fwd=new THREE.Vector3(0,0,1);_right=new THREE.Vector3(1,0,0);_q=new THREE.Quaternion();_q2=new THREE.Quaternion();_m=new THREE.Matrix4()}
+/* ===== engine bay, drivetrain and cabin interior (all skinned to the node lattice, so they crush with the car) ===== */
+VehicleView.prototype.cyl=function(part,m,x,y,z,r,len,axis='y',seg=8,r2){
+  const g=new THREE.CylinderGeometry(r2===undefined?r:r2,r,len,seg,Math.max(1,Math.ceil(len/.3)));
+  if(axis==='x')g.rotateZ(Math.PI/2);else if(axis==='z')g.rotateX(Math.PI/2);g.translate(x,y,z);this.add(part,m,g)};
+VehicleView.prototype.pipe=function(part,m,pts,r){for(let i=1;i<pts.length;i++)this.tube(part,m,pts[i-1],pts[i],r)};
+
+VehicleView.prototype.buildMechanicals=function(){
+  const v=this.v,S=v.spec,sh=v.shape,{belt,halfW,floor,cowl,base}=sh,L=S.L,nose=L/2,tail=-L/2;
+  const [fz,rz]=sh.axleZ,rear=v.rearEngine,buggy=S.style==='buggy',semi=S.style==='semi',bus=S.style==='bus';
+  const E='engine',box=(m,x,y,z,sx,sy,sz)=>this.box(E,m,x,y,z,sx,sy,sz);
+  const vee=S.mass>1700||['Muscle','Supercar','Hypercar','Truck','Pickup'].includes(S.cat);
+  const ez=v.local[v.engineNodes[0]][2];
+  const room=clamp(belt(ez)-floor-.1,.26,.75),len=clamp(semi||bus?1.1:.42+S.mass*.00012,.45,semi||bus?1.1:.72),bw=vee?.46:.3;
+  const y0=floor+.08,hb=room*.42;
+  /* block, sump, heads and covers */
+  box('cast',0,y0+hb/2,ez,bw*.78,hb,len);
+  box('rubber',0,y0-.035,ez,bw*.55,.08,len*.8);
+  const n=Math.max(3,Math.min(6,vee?Math.ceil((S.mass>1700?8:6)/2):4));
+  for(const sx of vee?[1,-1]:[0]){
+    const hx=sx*bw*.3,hy=y0+hb+room*.1;
+    box('alloy',hx,hy,ez,bw*.34,room*.2,len*.94);
+    box('accent',hx,hy+room*.14,ez,bw*.27,room*.09,len*.88);
+    for(let i=0;i<n;i++){const z=ez-len*.4+len*.8*i/(n-1);
+      this.cyl(E,'rubber',hx,hy+room*.2,z,.022,.05);
+      const side=sx||-1,ox=hx+side*bw*.17;
+      this.pipe(E,'rust',[[ox,hy,z],[ox+side*.09,hy-.05,z],[ox+side*.1,y0+.05,z-.1]],.022);}
+    this.tube(E,'rust',[hx+(sx||-1)*(bw*.17+.1),y0+.05,ez+len*.3],[hx+(sx||-1)*(bw*.17+.1),y0+.02,ez-len*.55],.035);
+  }
+  /* intake plenum and runners */
+  const iy=y0+hb+room*(vee?.3:.27),ix=vee?0:.14;
+  this.cyl(E,'alloy',ix,iy,ez,.065,len*.7,'z',10);
+  for(let i=0;i<n;i++){const z=ez-len*.3+len*.6*i/(n-1);for(const sx of vee?[1,-1]:[-1])this.tube(E,'alloy',[ix,iy,z],[vee?sx*bw*.3:0,y0+hb+room*.17,z],.022)}
+  /* accessory drive: pulleys, belt, alternator */
+  const dir=rear?-1:1,pz=ez+dir*(len/2+.035);
+  const pul=[[0,y0+hb*.35,.075],[bw*.34,y0+hb+.02,.05],[-bw*.3,y0+hb*.9,.055]];
+  for(const [x,y,r] of pul)this.cyl(E,'steel',x,y,pz,r,.035,'z',12);
+  for(let i=0;i<3;i++){const a=pul[i],b=pul[(i+1)%3];this.tube(E,'rubber',[a[0],a[1]+a[2]*.8,pz+dir*.02],[b[0],b[1]+b[2]*.8,pz+dir*.02],.012)}
+  this.cyl(E,'alloy',bw*.34,y0+hb+.02,pz-dir*.09,.07,.14,'z',10);
+  /* cooling: radiator, fan, hoses */
+  const rdz=semi||bus&&!rear?nose-.2:nose-.17,rh=clamp(belt(rdz)-floor-.14,.22,.7),rw=halfW(rdz)*1.15,ry=floor+.07+rh/2;
+  box('dark',0,ry,rdz,rw,rh,.055);
+  for(let i=0;i<=6;i++)box('alloy',-rw/2+rw*i/6,ry,rdz+.032,.012,rh*.92,.012);
+  for(const s of[1,-1])box('steel',0,ry+s*rh/2,rdz,rw+.04,.045,.08);
+  const fr=Math.min(rh*.42,.21);
+  this.cyl(E,'rubber',0,ry,rdz-.075,.05,.06,'z',10);
+  for(let i=0;i<7;i++){const a=i/7*Math.PI*2;this.tube(E,'rubber',[0,ry,rdz-.075],[Math.cos(a)*fr,ry+Math.sin(a)*fr,rdz-.085],.022)}
+  for(let i=0;i<12;i++){const a=i/12*Math.PI*2,b=(i+1)/12*Math.PI*2;this.tube(E,'dark',[Math.cos(a)*fr*1.1,ry+Math.sin(a)*fr*1.1,rdz-.08],[Math.cos(b)*fr*1.1,ry+Math.sin(b)*fr*1.1,rdz-.08],.014)}
+  if(!rear){this.pipe(E,'rubber',[[rw*.35,ry+rh*.4,rdz-.05],[bw*.4,y0+hb+room*.2,(rdz+ez)/2],[.08,y0+hb+room*.12,ez+len/2]],.032);
+    this.pipe(E,'rubber',[[-rw*.35,ry-rh*.4,rdz-.05],[-bw*.45,y0+.08,(rdz+ez)/2],[-.1,y0+hb*.4,ez+len/2]],.032)}
+  else this.pipe(E,'rubber',[[rw*.3,floor+.1,rdz-.05],[.25,floor+.06,cowl-.2],[.25,floor+.06,ez+len/2]],.03);
+  /* engine-bay furniture: firewall, battery, reservoirs, air box, strut towers, rails */
+  const hw=halfW(ez);
+  if(!buggy){this.grid(E,'dark',10,5,(a,b)=>[(a*2-1)*halfW(cowl)*.86,lerp(floor+.04,belt(cowl)-.07,b),cowl-.05]);}
+  const bz=rear?nose-.55:Math.min(rdz-.2,ez+len/2+.18),bx=Math.min(halfW(bz)*.6,.52),by=floor+.19;
+  box('rubber',bx,by,bz,.19,.18,.26);box('accent',bx,by+.105,bz-.07,.04,.035,.04);box('steel',bx,by+.105,bz+.07,.04,.035,.04);
+  this.pipe(E,'accent',[[bx,by+.12,bz-.07],[bx*.5,by+.14,bz-.2],[bw*.34,y0+hb+.04,pz]],.01);
+  this.cyl(E,'white',-bx,floor+.26,bz,.075,.17,'y',10);this.cyl(E,'accent',-bx,floor+.36,bz,.028,.03);
+  if(!rear){box('dark',-Math.min(hw*.62,.55),y0+hb+room*.18,ez,.24,.15,.3);this.pipe(E,'rubber',[[-Math.min(hw*.62,.55),y0+hb+room*.22,ez],[ix,iy,ez+len*.32]],.04)}
+  for(const sx of[1,-1]){
+    for(const az of[fz,rz]){const top=Math.min(belt(az)-.09,v.R*2+.12);if(Math.abs(az-ez)<len*.3&&!rear&&bw>.4)continue;this.cyl(E,'steel',sx*halfW(az)*.66,top,az,.1,.05,'y',10);
+      for(let i=0;i<6;i++){const y=lerp(v.R+.06,top-.05,i/5);this.cyl(E,'accent',sx*halfW(az)*.66,y,az,.065,.018,'y',8)}}
+    this.tube(E,'steel',[sx*halfW(fz)*.5,floor+.05,nose-.12],[sx*halfW(cowl)*.5,floor+.05,cowl],.035);
+    this.tube(E,'steel',[sx*halfW(rz)*.5,floor+.05,tail+.12],[sx*halfW(base)*.5,floor+.05,rz+.35],.035);
+  }
+  this.tube(E,'steel',[-halfW(nose)*.6,floor+.09,nose-.1],[halfW(nose)*.6,floor+.09,nose-.1],.035);
+  /* gearbox, driveshafts, differential, half shafts */
+  const gz=rear?ez+len/2+.2:ez-len/2-.2,gy=floor+.14;
+  this.cyl(E,'alloy',0,gy,gz,.13,.34,'z',10,.17);this.cyl(E,'alloy',0,gy-.02,gz+(rear?.26:-.26),.09,.2,'z',8);
+  const axle=(az)=>{for(const sx of[1,-1]){const x=sx*(S.track/2-S.tw*.6);this.tube(E,'steel',[sx*.1,v.R,az],[x,v.R,az],.028);for(const k of[.18,.85])this.cyl(E,'rubber',sx*lerp(.1,Math.abs(x),k),v.R,az,.055,.09,'x',8)}};
+  const driveF=S.drive!=='R',driveR=S.drive!=='F';
+  if(driveF){box('alloy',0,v.R,fz,.22,.17,.2);axle(fz)}
+  if(driveR){box('cast',0,v.R,rz,.24,.2,.22);axle(rz)}
+  if(!rear&&driveR)this.pipe(E,'steel',[[0,gy,gz-.3],[0,floor+.02,(gz+rz)/2],[0,v.R,rz+.12]],.035);
+  if(rear&&driveF)this.pipe(E,'steel',[[0,gy,gz+.3],[0,floor+.02,(gz+fz)/2],[0,v.R,fz-.12]],.035);
+  /* exhaust line, muffler, fuel tank */
+  const ex=bw*.3+.1,my=floor+.02;
+  if(!rear){this.pipe(E,'rust',[[-ex,y0+.02,ez-len*.55],[-.22,floor-.01,ez-len*.55-.3],[-.24,floor-.01,rz+.5],[-.34,my,rz-.35],[-.4,floor+.04,tail+.1]],.034);
+    this.cyl(E,'steel',-.3,floor+.01,rz-.5<tail+.3?tail+.35:rz-.5,.09,.42,'z',10)}
+  else{this.cyl(E,'steel',0,floor+.14,Math.max(tail+.22,ez-len/2-.2),.1,.7,'x',10);for(const sx of[1,-1])this.tube(E,'steel',[sx*.28,floor+.14,Math.max(tail+.22,ez-len/2-.2)],[sx*.3,floor+.14,tail+.06],.038)}
+  const tz=rear?Math.min(cowl-.1,ez+len/2+.75):rz+.42;
+  box('dark',rear?0:.3,floor+.07,tz,rear?.8:.55,.15,.36);
+  this.pipe(E,'rubber',[[.4,floor+.14,tz],[halfW(tz)*.85,belt(tz)-.14,tz-.15]],.03);
+};
+
+VehicleView.prototype.buildCabin=function(){
+  const v=this.v,S=v.spec,sh=v.shape,{belt,halfW,floor,cowl,rf,base,hR}=sh,buggy=S.style==='buggy',boxy=S.style==='box',semi=S.style==='semi',bus=S.style==='bus',pickup=S.style==='pickup';
+  const I='inside',[seatX]=this.seat,seatZ=cowl-1.0,hw=halfW(cowl);
+  const box=(m,x,y,z,sx,sy,sz,rx)=>this.box(I,m,x,y,z,sx,sy,sz,rx);
+  const back=buggy?base:Math.max(base,pickup||semi||boxy?base:sh.axleZ[1]+.1);
+  this.grid(I,'carpet',8,Math.max(6,Math.ceil((cowl-back)/.25)),(a,b)=>[(a*2-1)*halfW(lerp(back,cowl,b))*.84,floor+.035,lerp(back,cowl-.06,b)]);
+  /* dashboard with cluster, screen and vents */
+  const dy=belt(cowl);
+  if(!buggy){this.grid(I,'trim',16,4,(a,b)=>{const x=a*2-1;return[x*hw*.9,dy-.03-.2*b*b,cowl-.08-.3*Math.sin(b*Math.PI*.5)]});
+    this.grid(I,'dark',16,2,(a,b)=>[(a*2-1)*hw*.88,lerp(floor+.3,dy-.23,b),cowl-.3])}
+  const sx0=seatX;
+  box('dark',sx0,dy-.03,cowl-.37,.34,.09,.07);
+  for(const o of[-.08,.08]){this.cyl(I,'white',sx0+o,dy-.03,cowl-.41,.045,.012,'z',12);this.cyl(I,'accent',sx0+o+.012,dy-.02,cowl-.418,.006,.004,'z',5)}
+  box('screen',0,dy-.08,cowl-.39,.26,.14,.03);
+  for(const x of[-hw*.72,-.2,.2,hw*.72])box('rubber',x,dy-.07,cowl-.385,.1,.045,.02);
+  /* steering column and pedals */
+  this.tube(I,'dark',[sx0,dy-.04,cowl-.46],[sx0,floor+.3,cowl-.2],.025);
+  for(const [o,w] of[[-.13,.05],[0,.08],[.12,.06]]){box('steel',sx0+o,floor+.13,cowl-.26,w,.11,.02,-.5);this.tube(I,'steel',[sx0+o,floor+.15,cowl-.25],[sx0+o,floor+.3,cowl-.16],.01)}
+  /* centre tunnel, gear lever, handbrake, cup holders */
+  box('trim',0,floor+.13,seatZ+.22,.2,.2,.95);
+  this.tube(I,'steel',[0,floor+.22,seatZ+.42],[0,floor+.42,seatZ+.36],.014);this.cyl(I,'rubber',0,floor+.44,seatZ+.355,.035,.055);
+  this.tube(I,'dark',[-.05,floor+.23,seatZ+.06],[-.05,floor+.31,seatZ+.22],.018);
+  for(const x of[-.045,.045])this.cyl(I,'rubber',x,floor+.235,seatZ+.62,.035,.015,'y',10);
+  /* seats: cushion, bolsters, back, headrest, rails, belt */
+  const rows=bus?Math.floor((seatZ+S.L/2-.8)/.95):['Sedan','SUV','Rally','Compact','Van'].includes(S.cat)&&!boxy&&!pickup&&!semi?2:1;
+  const sport=['Sports','Supercar','Hypercar','Race','Rally'].includes(S.cat);
+  for(let r=0;r<rows;r++){const z=seatZ-r*(bus?.92:.85);if(r&&z<base+.25)continue;
+    for(const sx of bus?[1,-1]:[1,-1]){const x=sx*seatX,top=Math.min(floor+.95,hR-.2);
+      box('seat',x,floor+.25,z,.4,.1,.46);box('seat',x,(floor+.3+top)/2,z-.25,.38,top-floor-.34,.1,-.16);
+      for(const o of[-1,1]){box(sport?'accent':'seat',x+o*.22,floor+.29,z,.07,.11,.46);box(sport?'accent':'seat',x+o*.21,(floor+.3+top)/2,z-.23,.07,top-floor-.4,.12,-.16)}
+      for(const o of[-.07,.07])this.tube(I,'steel',[x+o,top-.04,z-.32],[x+o,top+.07,z-.34],.009);
+      box('seat',x,top+.11,z-.35,.2,.13,.08);
+      for(const o of[-.16,.16])box('steel',x+o,floor+.07,z,.035,.05,.5);
+      if(!bus)this.tube(I,'dark',[x+sx*.25,top+.02,z-.3],[x-sx*.18,floor+.33,z-.08],.012);
+    }
+    if(r&&!bus){box('seat',0,floor+.25,z,seatX*2-.44,.1,.46);box('seat',0,floor+.55,z-.25,seatX*2-.4,.5,.09,-.16)}
+  }
+  if(!buggy&&!boxy&&!pickup&&!semi&&!bus&&rows>1){const z=Math.max(base+.02,seatZ-1.25);this.grid(I,'carpet',8,3,(a,b)=>[(a*2-1)*halfW(z)*.82,belt(z)-.09,lerp(z-.28,z,b)]);for(const x of[-.45,.45])this.cyl(I,'dark',x,belt(z)-.075,z-.14,.09,.02,'y',12)}
+  if(!buggy){box('dark',0,hR-.17,rf-.14,.2,.06,.04);this.tube(I,'dark',[0,hR-.15,rf-.14],[0,hR-.04,rf-.1],.01)}
+  /* door cards travel with the doors */
+  const doorF=cowl-.08,doorM=Math.max(base+.15,doorF-1.1),doorB=Math.max(base,doorM-(['Sedan','SUV','Pickup'].includes(S.cat)?.95:0));
+  if(!buggy)for(const sx of[1,-1])for(const [part,z0,z1] of[[sx>0?'doorL':'doorR',doorF,doorM],[sx>0?'reardoorL':'reardoorR',doorM,doorB]]){
+    if(z0-z1<.3)continue;
+    this.grid(part,'seat',6,3,(a,b)=>{const z=lerp(z1+.04,z0-.04,a);return[sx*(halfW(z)-.09),lerp(floor+.09,belt(z)-.06,b),z]});
+    const m=(z0+z1)/2;this.box(part,'trim',sx*(halfW(m)-.125),floor+.37,m,.07,.07,(z0-z1)*.55);
+    this.box(part,'chrome',sx*(halfW(m)-.11),floor+.47,m+.12,.025,.03,.1);this.cyl(part,'rubber',sx*(halfW(m)-.105),floor+.21,m+(z0-z1)*.25,.08,.025,'x',10);
+  }
+  /* cargo: spare wheel */
+  if(!v.rearEngine&&!pickup&&!semi&&!bus&&!buggy&&!boxy){const z=-S.L/2+.45;this.cyl(I,'rubber',0,floor+.13,z,Math.min(.3,v.R*.85),.14,'y',16);this.cyl(I,'steel',0,floor+.14,z,v.R*.45,.15,'y',12)}
+};
 /* ===== ragdolls: position-based dummies that sit in cars, get thrown out and collide ===== */
 const RAG_POSE=[ /* seated, relative to the eye point: x left, y up, z forward */
  [0,.02,0],[0,-.27,-.04],[0,-.6,-.05],[.19,-.2,-.05],[-.19,-.2,-.05],[.25,-.43,.08],[-.25,-.43,.08],[.17,-.37,.34],[-.17,-.37,.34],
@@ -1086,6 +1327,7 @@ class Ragdoll{
   for(let i=0;i<this.n;i++){const j=(i===0||i===1)?1.08:.96+Math.random()*.08;for(let k=0;k<3;k++)this.q[i][k]=this.p[i][k]-(vel[k]*j+(k===1?1.2:0))*h}}
  step(h,W){
   const p=this.p,q=this.q,g=PHYS.gravity;
+  const was=this.was||(this.was=p.map(a=>a.slice()));for(let i=0;i<this.n;i++){was[i][0]=p[i][0];was[i][1]=p[i][1];was[i][2]=p[i][2]}
   if(this.seat){
    const S=this.seat,v=S.v;
    /* a reset or recovery teleports the car: take the occupant along instead of ejecting it */
@@ -1105,7 +1347,11 @@ class Ragdoll{
    for(const [a,b,L] of RAG_MIN)this.link(a,b,L,true);
   }
   if(this.grace>0&&(this.grace-=h)<=0)this.ignore=null;
-  if(!this.seat)this.collide(h,W);
+  if(!this.seat){this.collide(h,W);
+   const near=W.query(p[2][0],p[2][2],3);
+   for(let i=0;i<this.n;i++){const a=p[i],o=was[i];if(Math.abs(a[0]-o[0])+Math.abs(a[2]-o[2])>2)continue;
+     for(const [nx,ny,nz] of W.sweep(near,o[0],o[1],o[2],a,RAG_R[i]*.5)){const b=q[i],vn=(a[0]-b[0])*nx+(a[1]-b[1])*ny+(a[2]-b[2])*nz;if(vn<0){b[0]+=nx*vn;b[1]+=ny*vn;b[2]+=nz*vn}}}
+  }
  }
  link(a,b,L,minOnly){const A=this.p[a],B=this.p[b],dx=B[0]-A[0],dy=B[1]-A[1],dz=B[2]-A[2],d=Math.sqrt(dx*dx+dy*dy+dz*dz)||1e-5;if(minOnly&&d>=L)return;
   const c=(d-L)/d,wa=RAG_M[b]/(RAG_M[a]+RAG_M[b]),wb=1-wa;A[0]+=dx*c*wa;A[1]+=dy*c*wa;A[2]+=dz*c*wa;B[0]-=dx*c*wb;B[1]-=dy*c*wb;B[2]-=dz*c*wb}
@@ -1731,14 +1977,14 @@ const SAVE_KEY='softbody-sim-v1';
 const DEFAULTS={
  vehicle:'meridian',map:'country',mode:'free',custom:{},best:{},
  gfx:{preset:'medium',resScale:1,shadows:2,texq:256,aa:2,ao:true,reflections:1,draw:600,grass:.6,particles:1,motionBlur:0,vsync:true,fpsLimit:0,adaptive:true,time:-1,daySpeed:0},
- phys:{quality:'normal',hz:2000,massMul:1,suspMul:1,structK:1,structD:1,collDamage:1,tireMu:1,gravity:9.81,air:1,deform:1},
+ phys:{quality:'normal',hz:2000,massMul:1,suspMul:1,structK:1,structD:1,collDamage:1,tireMu:1,gravity:9.81,air:1,deform:1,detail:'high'},
  game:{trans:'auto',stall:false,steerSens:1,abs:true,tc:true,esc:true,damageMul:1,resetMode:'here',traffic:4,timeScale:1},
  audio:{master:.8,engine:.8,tires:.7,collision:.9,ambient:.6},
  cam:{mode:1,dist:1,height:1,fov:65,smooth:.6,shake:.6,sens:1,invertY:false,dragButton:0},
  debug:{nodes:false,beams:false,susp:false,coll:false,com:false,vel:false,force:false,contact:false,stats:false},
- keys:{throttle:'KeyW',brake:'KeyS',left:'KeyA',right:'KeyD',handbrake:'Space',reset:'KeyR',camera:'KeyC',vehicles:'KeyV',maps:'KeyM',pause:'Escape',shiftUp:'KeyE',shiftDown:'KeyQ',clutch:'ShiftLeft',ignition:'KeyI',lights:'KeyL',damage:'KeyB',horn:'KeyH',recover:'KeyF',slowmo:'KeyT',debug:'KeyG',spawn:'KeyN'},
+ keys:{throttle:'KeyW',brake:'KeyS',left:'KeyA',right:'KeyD',handbrake:'Space',reset:'KeyR',camera:'KeyC',vehicles:'KeyV',maps:'KeyM',pause:'Escape',shiftUp:'KeyE',shiftDown:'KeyQ',clutch:'ShiftLeft',ignition:'KeyI',lights:'KeyL',damage:'KeyB',horn:'KeyH',recover:'KeyF',slowmo:'KeyT',debug:'KeyG',spawn:'KeyN',open:'KeyO'},
 };
-const KEY_NAMES={throttle:'Accelerate',brake:'Brake / reverse',left:'Steer left',right:'Steer right',handbrake:'Handbrake',reset:'Reset vehicle',camera:'Change camera',vehicles:'Vehicle selector',maps:'Map selector',pause:'Pause',shiftUp:'Shift up / free-cam up',shiftDown:'Shift down / free-cam down',clutch:'Clutch',ignition:'Restart engine',lights:'Headlights',damage:'Damage inspector',horn:'Horn',recover:'Flip upright (keeps damage)',slowmo:'Slow motion',debug:'Physics debug panel',spawn:'Sandbox spawn'};
+const KEY_NAMES={throttle:'Accelerate',brake:'Brake / reverse',left:'Steer left',right:'Steer right',handbrake:'Handbrake',reset:'Reset vehicle',camera:'Change camera',vehicles:'Vehicle selector',maps:'Map selector',pause:'Pause',shiftUp:'Shift up / free-cam up',shiftDown:'Shift down / free-cam down',clutch:'Clutch',ignition:'Restart engine',lights:'Headlights',damage:'Damage inspector',horn:'Horn',recover:'Flip upright (keeps damage)',slowmo:'Slow motion',debug:'Physics debug panel',spawn:'Sandbox spawn',open:'Open / close hood, doors and trunk'};
 function loadSave(){const d=JSON.parse(JSON.stringify(DEFAULTS));try{const s=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');if(s)for(const k in s){if(d[k]&&typeof d[k]==='object')Object.assign(d[k],s[k]);else d[k]=s[k]}}catch(e){}return d}
 const PRESETS={low:{resScale:.75,shadows:0,texq:128,aa:0,ao:false,reflections:1,draw:350,grass:0,particles:.5,motionBlur:0},medium:{resScale:1,shadows:2,texq:256,aa:2,ao:true,reflections:1,draw:600,grass:.6,particles:1},high:{resScale:1,shadows:3,texq:512,aa:4,ao:true,reflections:2,draw:900,grass:1,particles:1}};
 const PQUALITY={fast:{hz:1500},normal:{hz:2000},accurate:{hz:3000}};
@@ -1858,7 +2104,7 @@ class Traffic{
   }
  }
  promote(a,n){
-  const g=this.g,y=g.map.y(n.x,n.z);const v=g.addVehicle(a.spec,{color:a.color,tire:'sport'},{x:n.x,y:y+.03,z:n.z,yaw:Math.atan2(n.tx,n.tz)});
+  const g=this.g,y=g.map.y(n.x,n.z);const v=g.addVehicle(a.spec,{color:a.color,tire:'sport'},{lite:true,x:n.x,y:y+.03,z:n.z,yaw:Math.atan2(n.tx,n.tz)});
   v.setVelocity(n.tx*a.speed,0,n.tz*a.speed);v.trans='auto';v.gear=a.speed>12?3:1;
   a.veh=v;a.ai={path:a.path,s:a.s,off:a.off,vmax:a.v0,grip:.45};a.mesh.visible=false;
  }
@@ -1912,7 +2158,9 @@ class Game{
   this.camera.aspect=w/h;this.camera.updateProjectionMatrix();
   this.post.resize(this.renderer.domElement.width,this.renderer.domElement.height,this.save.gfx.aa)}
  /* ---------- vehicles ---------- */
- addVehicle(spec,cust,opts){const v=new Vehicle(spec,cust,opts);v.uid=UID++;this.configure(v);this.world.vehicles.push(v);const view=new VehicleView(v,this.scene);this.views.set(v,view);this.setEnv(view);return v}
+ addVehicle(spec,cust,opts){
+  if(this.save.phys.detail!=='standard'&&!opts.lite)opts.detail=!!opts.player||this.world.vehicles.filter(o=>o.detail&&!o.isPlayer).length<3;
+  const v=new Vehicle(spec,cust,opts);v.uid=UID++;this.configure(v);this.world.vehicles.push(v);const view=new VehicleView(v,this.scene);this.views.set(v,view);this.setEnv(view);return v}
  removeVehicle(v){const i=this.world.vehicles.indexOf(v);if(i>=0)this.world.vehicles.splice(i,1);const view=this.views.get(v);if(view){view.dispose();this.views.delete(v)}}
  setEnv(view){view.mats.paint.envMap=this.cube&&view.v.isPlayer?this.cube.renderTarget.texture:null;view.mats.paint.needsUpdate=true}
  spawnPlayer(at){
@@ -1968,7 +2216,7 @@ class Game{
    const c=this.checkpoints(one);M.group=c.g;M.gates=c.gates;M.i=0;M.count=3.99;M.s0=s0;
    if(mode==='race'){const pool=['rally','kestrel','brawler','apex','wagon','aurex'].filter(x=>x!==P?.spec.id);
      for(let k=0;k<3;k++){const side=k===1?2:-2;const spec=P&&['Delivery truck','Bus','Semi-truck','Van','Off-road','Compact'].includes(this.player.spec.cat)?this.player.spec:vehById(pool[k]);
-       const gap=Math.max(9,spec.L+3),sk=s0-(k?gap:0),q=route.at(sk);const x=q.x-q.tz*side,z=q.z+q.tx*side;const v=this.addVehicle(spec,{color:PAINTS[(k*3+1)%12]},{x,z,yaw:Math.atan2(q.tx,q.tz),y:this.map.y(x,z)+.04});v.trans='auto';M.vehicles.push(v);v.ai={path:route,s:sk,off:side,vmax:36+k*3,grip:.5+k*.06};v.prog=0;v.cpI=0}}
+       const gap=Math.max(9,spec.L+3),sk=s0-(k?gap:0),q=route.at(sk);const x=q.x-q.tz*side,z=q.z+q.tx*side;const v=this.addVehicle(spec,{color:PAINTS[(k*3+1)%12]},{x,z,yaw:Math.atan2(q.tx,q.tz),y:this.map.y(x,z)+.04,lite:true});v.trans='auto';M.vehicles.push(v);v.ai={path:route,s:sk,off:side,vmax:36+k*3,grip:.5+k*.06};v.prog=0;v.cpI=0}}
   } else if(mode==='offroad'){
    const pts=[[40,-12,1.4],[95,35,0],[40,95,-1.2],[-40,125,-1.6],[-120,70,2.8],[-140,30,3.1],[-90,-60,2.4],[-10,-90,1.4],[60,-110,1.6],[0,0,0]];
    const list=this.map.def.id==='offroad'?pts:this.routeCheckpoints(new Path(this.map.route(),true),0,8);
@@ -2084,6 +2332,7 @@ Game.prototype.bindInput=function(){
   else if(act==='ignition'){if(v.engineDmg>=1||v.hydro>=1)this.ui.toast('Engine destroyed. Reset to repair.');else{v.stalled=false;v.we=v.idle*Math.PI/30;v.gear=0;this.ui.toast('Engine started (neutral)')}}
   else if(act==='lights'){this.lightsUser=!this.views.get(v).lightsOn}
   else if(act==='damage')this.ui.toggleDamage();
+  else if(act==='open'){const view=this.views.get(v);view.opening=!view.opening;this.ui.toast(view.opening?'Hood, doors and trunk open':'Closed up')}
   else if(act==='slowmo'){this.slow=!this.slow;this.ui.toast(this.slow?'Slow motion':'Real time')}
   else if(act==='debug')this.ui.toggleDebug();
   else if(act==='horn')this.audio.horn(true);
@@ -2372,6 +2621,7 @@ class UI{
     check('gfx','vsync','VSync (off = uncapped loop; the browser still presents at screen rate)'),select('gfx','fpsLimit','FPS limit',[[0,'None'],[30,'30'],[60,'60'],[120,'120']]),
     select('gfx','time','Time of day',[[-1,'Map default'],[6.4,'Dawn'],[9,'Morning'],[12,'Noon'],[16,'Afternoon'],[18,'Sunset'],[22,'Night']],{fn:()=>{if(g.map)g.clock=S.gfx.time>=0?S.gfx.time:g.map.def.time}}),select('gfx','daySpeed','Day/night cycle',[[0,'Stopped'],[.25,'Slow (96 min/day)'],[1,'Normal (24 min/day)'],[6,'Fast (4 min/day)']])],
    Physics:()=>[select('phys','quality','Physics quality preset',[['fast','Fast'],['normal','Normal'],['accurate','Accurate'],['custom','Custom']],{fn:()=>{if(PQUALITY[S.phys.quality])S.phys.hz=PQUALITY[S.phys.quality].hz}}),
+    select('phys','detail','Softbody detail (your car + up to 3 others)',[['high','High: 5-column lattice'],['standard','Standard: faster']],{rebuild:true}),
     range('phys','hz','Substeps per second',1500,4000,250,x=>x+' Hz'),range('phys','massMul','Vehicle mass',.5,2,.05,pct,{rebuild:true}),range('phys','suspMul','Suspension stiffness',.6,1.6,.05,pct,{rebuild:true}),
     range('phys','structK','Structural stiffness',.5,1.6,.05,pct),range('phys','structD','Structural damping',.5,1.5,.05,pct),range('phys','collDamage','Collision damage',.25,3,.05,pct),range('phys','deform','Deformation intensity',.2,1.4,.05,pct),
     range('phys','tireMu','Tyre friction',.3,2,.05,pct),range('phys','gravity','Gravity',1.6,20,.1,x=>x.toFixed(1)+' m/s²'),range('phys','air','Air resistance',0,3,.1,pct),btn('Restore physics defaults',()=>{S.phys=Object.assign({},DEFAULTS.phys);apply(true);this.open('settings',false)})],
