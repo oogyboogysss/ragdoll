@@ -126,6 +126,8 @@ const SURF=[{n:'asphalt',mu:1.0,loose:false,roll:.012},{n:'grass',mu:.68,loose:t
 const PHYS={hz:2000,massMul:1,suspMul:1,structK:1,structD:1,collDamage:1,tireMu:1,gravity:9.81,air:1,deform:1,damageMul:1,detail:'high'};
 /* ===== Node-and-beam softbody physics (no DOM / no three.js dependency) ===== */
 const B_STRUCT=0,B_BRACE=1,B_ARM=2,B_SPRING=3,B_ENGINE=4;
+/* radial rim dent at wheel-local angle a (16 samples round the rim) */
+function bendAt(b,a){const t=((a/(Math.PI*2))%1+1)%1*16,i=t|0,f=t-i;return b[i%16]*(1-f)+b[(i+1)%16]*f}
 class Vehicle{
  constructor(spec,cust,opts={}){
   this.spec=spec;this.c=Object.assign({},DEF_CUSTOM,cust);this.opts=opts;this.isPlayer=!!opts.player;
@@ -233,6 +235,10 @@ class Vehicle{
   this.px=F();this.py=F();this.pz=F();this.vx=F();this.vy=F();this.vz=F();this.fx=F();this.fy=F();this.fz=F();this.m=F();this.im=F();
   this.local=N.map(q=>[q.x,q.y,q.z]);this.kind=N.map(q=>q.kind);
   N.forEach((q,i)=>{this.m[i]=q.m;this.im[i]=1/q.m});
+  /* pillars: beams that hold the roof up. Softer, yield early, and lose most strength once kinked (buckling) */
+  const level=new Int8Array(n).fill(-1);for(const s of stations)for(let y=0;y<3;y++)for(const i of s.ids[y])level[i]=y;
+  this.pillar=new Uint8Array(B.length);
+  B.forEach((b,i)=>{if((b.type===B_STRUCT||b.type===B_BRACE)&&(level[b.a]===2)!==(level[b.b]===2)&&level[b.a]>=0&&level[b.b]>=0){this.pillar[i]=1;b.k*=.55;b.d*=.75;b.yield=Math.min(b.yield,.012*strength);b.brk=2.6}});
   const nb=B.length;this.nb=nb;
   this.ba=new Int32Array(B.map(b=>b.a));this.bb=new Int32Array(B.map(b=>b.b));this.btype=new Uint8Array(B.map(b=>b.type));
   this.bk=new Float64Array(B.map(b=>b.k));this.bd=new Float64Array(B.map(b=>b.d));this.brest=new Float64Array(B.map(b=>b.rest));this.brest0=new Float64Array(B.map(b=>b.rest));
@@ -274,7 +280,7 @@ class Vehicle{
   const cs=Math.cos(yaw),sn=Math.sin(yaw);
   for(let i=0;i<this.n;i++){const [lx,ly,lz]=this.local[i];this.px[i]=x+lx*cs+lz*sn;this.pz[i]=z-lx*sn+lz*cs;this.py[i]=y+ly;this.vx[i]=this.vy[i]=this.vz[i]=0;}
   this.brest.set(this.brest0);this.broken.fill(0);this.nodeStrain.fill(0);
-  for(const w of this.wheels){Object.assign(w,{omega:0,spin:0,steerA:0,contact:false,fzv:0,temp:30,wear:w.wear&&false||0,dmg:0,burst:false,brakeDmg:0,slipX:0,slipY:0,comp:0,toe:0,camber:0,detached:false,surf:0,cx:0,cy:0,cz:0,flong:0,flat:0})}
+  for(const w of this.wheels){Object.assign(w,{omega:0,spin:0,steerA:0,contact:false,fzv:0,temp:30,wear:w.wear&&false||0,dmg:0,burst:false,brakeDmg:0,slipX:0,slipY:0,comp:0,toe:0,camber:0,detached:false,surf:0,cx:0,cy:0,cz:0,flong:0,flat:0,bend:new Float32Array(16),bendVer:(w.bendVer||0)+1,buckle:0,squash:0,cang:Math.PI})}
   this.rpm=this.idle;this.we=this.idle*Math.PI/30;this.gear=this.opts.startGear!==undefined?this.opts.startGear:1;this.shiftT=0;this.shiftCool=0;this.stalled=false;
   this.temp=80;this.gValid=false;this.crushed=false;this.engineDmg=0;this.transDmg=0;this.coolDmg=0;this.hydro=0;
   this.steerAngle=0;this.sleeping=false;this.stillT=0;this.tcCut=1;this.damageVersion=(this.damageVersion||0)+1;
@@ -333,8 +339,9 @@ class Vehicle{
   const n=this.n,px=this.px,py=this.py,pz=this.pz,vx=this.vx,vy=this.vy,vz=this.vz,fx=this.fx,fy=this.fy,fz=this.fz,m=this.m;
   const g=PHYS.gravity;
   for(let i=0;i<n;i++){fx[i]=0;fy[i]=-g*m[i];fz[i]=0}
+  if(env.grab&&env.grab.v===this)env.applyGrab(this);
   /* beams */
-  const ba=this.ba,bb=this.bb,rest=this.brest,rest0=this.brest0,bk=this.bk,bd=this.bd,by=this.byield,type=this.btype,broken=this.broken;
+  const pil=this.pillar,ba=this.ba,bb=this.bb,rest=this.brest,rest0=this.brest0,bk=this.bk,bd=this.bd,by=this.byield,type=this.btype,broken=this.broken;
   const ck=this.crushed?(this.spec.mass>5000?.06:.2):1,kS=PHYS.structK*ck,dS=Math.min(1.5,PHYS.structD)*Math.min(1,ck*1.8),ys=1/PHYS.collDamage,crush=this.crushed,minR=crush?.02:clamp(1-.55*PHYS.deform,.2,.97),maxR=1+.5*PHYS.deform;
   for(let i=0,nb=this.nb;i<nb;i++){
     if(broken[i]||type[i]===B_SPRING)continue;
@@ -346,7 +353,7 @@ class Vehicle{
     else if(len>r*(1+y)){if(r<rest0[i]*maxR){r=Math.min(rest0[i]*maxR,len/(1+y));this.yielded(i,r)} if(!crush&&len>rest0[i]*this.bbrk[i]){broken[i]=1;this.damageVersion++;this.snapped=true;continue}}
     const inv=1/len,nx=dx*inv,ny=dy*inv,nz=dz*inv;
     const rv=(vx[b]-vx[a])*nx+(vy[b]-vy[a])*ny+(vz[b]-vz[a])*nz;
-    const f=bk[i]*kS*(len-r)+bd[i]*dS*rv;
+    const f=(pil[i]&&r<rest0[i]*.955?bk[i]*.4:bk[i])*kS*(len-r)+bd[i]*dS*rv;
     fx[a]+=f*nx;fy[a]+=f*ny;fz[a]+=f*nz;fx[b]-=f*nx;fy[b]-=f*ny;fz[b]-=f*nz;
   }
   this.suspension(dt);
@@ -473,11 +480,12 @@ class Vehicle{
   const sa=(b)=>this.brest[b]/this.brest0[b]-1;
   if(this.broken[w.armF]&&this.broken[w.armR]){if(!w.detached){w.detached=true;this.broken[w.spring]=1;this.damageVersion++}}
   const eF=this.broken[w.armF]?.15:sa(w.armF),eR=this.broken[w.armR]?.15:sa(w.armR);
-  w.toe=clamp((eF-eR)*w.side*3.5,-.4,.4);w.camber=clamp((eF+eR)*4,-.4,.4);
+  w.toe=clamp((eF-eR)*w.side*3.5+w.buckle*.22*Math.sin(w.spin),-.4,.4);w.camber=clamp((eF+eR)*4+w.buckle*w.side,-.6,.6);
   const d=(w.steer?this.steerAngle:0)+w.toe;w.steerA=d;
   const cd=Math.cos(d),sd=Math.sin(d);
   const hx=f[0]*cd+l[0]*sd,hy=f[1]*cd+l[1]*sd,hz=f[2]*cd+l[2]*sd;
-  const Re=w.burst?w.R*.78:w.R*(1-(32-c.pressure)*.0012);
+  const dentHere=bendAt(w.bend,Math.PI-w.spin); /* a bent rim makes the wheel out of round */
+  const Re=(w.burst?w.R*.78:w.R*(1-(32-c.pressure)*.0012))-dentHere;
   const c0=env.wheelContact(this,w,px[h],py[h],pz[h],Re);
   const Iw=.9*Math.max(1,this.massTotal/1400)*(w.R/.33)**2+extraI;
   let Fx=0,Fs=0;w.contact=!!c0;
@@ -488,6 +496,13 @@ class Vehicle{
     const kt=load/(.022*(w.burst?.6:1))*(.55+.45*c.pressure/32);
     const P=Math.min(pen,Re*.6);
     let Fn=kt*P*(1+P*8)-Math.sqrt(kt*this.m[h])*.9*vn;if(Fn<0)Fn=0;
+    /* tyre squash for the view, and permanent rim damage from hard hits */
+    w.squash=clamp(w.R-Re+P-dentHere,0,w.R*.42);
+    const nf=nx*hx+ny*hy+nz*hz,nu=nx*u[0]+ny*u[1]+nz*u[2];w.cang=Math.atan2(-nf,-nu);
+    if(-vn>4.5){const depth=Math.min(.085,(-vn-4.5)*.009*PHYS.damageMul),a=w.cang-w.spin;
+      if(depth>bendAt(w.bend,a)+.004){const at=((a/(Math.PI*2))%1+1)%1*16;for(let k=0;k<16;k++){let d=Math.abs(k-at);d=Math.min(d,16-d);if(d<2.5)w.bend[k]=Math.max(w.bend[k],depth*(1-d/2.5))}w.bendVer++;this.damageVersion++;
+        if(depth>.078&&!w.burst){w.burst=true;this.popped=true}}
+      if(Math.abs(nx*l[0]+ny*l[1]+nz*l[2])>.6){const q=Math.min(.3,(-vn-4.5)*.028*PHYS.damageMul);if(q>w.buckle){w.buckle=q;w.bendVer++}}}
     if(pen>Re*.45&&!w.burst){this.px[h]+=nx*(pen-Re*.45);this.py[h]+=ny*(pen-Re*.45);this.pz[h]+=nz*(pen-Re*.45)}
     if(vn<-7.5&&!w.burst){const sev=(-vn-7.5)*PHYS.damageMul;w.brakeDmg=Math.min(1,w.brakeDmg+sev*.012);w.dmg=Math.min(1,w.dmg+sev*.01);if(-vn>(c0.hard?9:13)){w.burst=true;this.popped=true}this.damageVersion++}
     fx[h]+=nx*Fn;fy[h]+=ny*Fn;fz[h]+=nz*Fn;w.fzv=Fn;
@@ -530,7 +545,7 @@ class Vehicle{
     if(sf.n==='mud'){const k=this.massTotal*.12;fx[h]-=vx[h]*k;fz[h]-=vz[h]*k}
     if(sf.loose&&Math.abs(vf)+Math.abs(w.omega*w.R)>1)env.rut(w,surf,dt);
   }else{
-    w.slipX=w.slipY=0;w.fzv=0;w.flong=w.flat=0;
+    w.slipX=w.slipY=0;w.fzv=0;w.flong=w.flat=0;w.squash=0;
     w.omega+=Td*dt/Iw;const bd=Tb*dt/Iw;w.omega=Math.abs(w.omega)<=bd?0:w.omega-Math.sign(w.omega)*bd;
     w.temp+=(30-w.temp)*.03*dt;
   }
@@ -853,7 +868,7 @@ class PhysWorld{
     /* stability guard: recover rather than explode */
     if(!isFinite(v.cx+v.cy+v.cz)||Math.abs(v.cy)>2000){v.reset(v.safe?v.safe[0]:0,this.heightAt(v.safe?v.safe[0]:0,v.safe?v.safe[1]:0)+.3,v.safe?v.safe[1]:0,0);continue}
     if(v.u[1]>.8&&v.speed<60)v.safe=[v.cx,v.cz];
-    if(!v.isPlayer&&!v.input.throttle){if(v.kineticMax()<.25)v.stillT+=steps*dt;else v.stillT=0;if(v.stillT>1.2)v.sleeping=true}else v.sleeping=false;
+    if(!v.isPlayer&&!v.input.throttle&&!(this.grab&&this.grab.v===v)){if(v.kineticMax()<.25)v.stillT+=steps*dt;else v.stillT=0;if(v.stillT>1.2)v.sleeping=true}else v.sleeping=false;
     const g=Math.hypot(v.mvx-v._lv[0],v.mvy-v._lv[1],v.mvz-v._lv[2])/(steps*dt)/9.81;v.gForce=lerp(v.gForce,g||0,.3);v._lv=[v.mvx||0,v.mvy||0,v.mvz||0];
     if(v.dirtyStrain||v.snapped||v.maxImpact>2){v.damageVersion++;v.dirtyStrain=v.snapped=false}
     if((v._as=(v._as||0)+steps*dt)>.12){v._as=0;v.assess()}
@@ -887,10 +902,34 @@ function vehicleMats(spec,c){
   plate:new THREE.MeshStandardMaterial({roughness:.5,vertexColors:true,side:THREE.DoubleSide,map:canvasTex(256,64,(g)=>{g.fillStyle='#eee';g.fillRect(0,0,256,64);g.strokeStyle='#123';g.lineWidth=5;g.strokeRect(3,3,250,58);g.fillStyle='#0a1c4a';g.font='bold 40px monospace';g.textAlign='center';g.textBaseline='middle';g.fillText(c.plate.slice(0,9).toUpperCase(),128,34)})}),
  };
 }
+const SOLID_MATS=new Set(['cast','alloy','steel','rust','accent','rubber','carpet','screen','trim','dark','seat','white','chrome']);
+/* collapse a tree of small meshes into one mesh per material (far fewer draw calls) */
+function mergeByMaterial(root){root.updateMatrixWorld(true);const by=new Map();
+  root.traverse(o=>{if(!o.isMesh)return;const g=o.geometry.index?o.geometry.toNonIndexed():o.geometry.clone();g.applyMatrix4(o.matrixWorld);let e=by.get(o.material);if(!e)by.set(o.material,e={p:[],n:[],cast:false});
+    for(const q of g.attributes.position.array)e.p.push(q);for(const q of g.attributes.normal.array)e.n.push(q);e.cast=e.cast||o.castShadow;g.dispose();o.geometry.dispose()});
+  root.clear();for(const [m,e] of by){const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(e.p,3));g.setAttribute('normal',new THREE.Float32BufferAttribute(e.n,3));const o=new THREE.Mesh(g,m);o.castShadow=e.cast;root.add(o)}}
+/* wheels are not rigid: the tyre flattens and bulges at the contact patch, sags when flat, and the rim keeps its dents */
+function deformWheel(o,w){
+  const rimR=o.rimR,R=w.R,sq=w.squash,TAU=Math.PI*2;
+  for(const s of o.soft){
+    const key=s.tire?w.bendVer+'|'+(w.burst?1:0)+'|'+(sq>.004?Math.round(sq*500)+'|'+Math.round((w.cang-w.spin)*40):0):''+w.bendVer;
+    if(key===s.key)continue;const first=s.key==='';s.key=key;if(first&&sq<=.004&&!w.burst&&w.bend.every(q=>!q)&&!w.buckle)continue;
+    const pos=s.m.geometry.attributes.position,a=pos.array,b=s.base,cs=w.spin-w.cang;
+    for(let i=0;i<a.length;i+=3){let x=b[i],y=b[i+1],z=b[i+2];const r=Math.hypot(y,z);
+      if(r>rimR*.45){const ang=Math.atan2(z,y);let r2=r-bendAt(w.bend,ang)*Math.min(1,r/rimR);
+        if(s.tire&&r>rimR*1.02){
+          if(w.burst)r2=rimR+(r2-rimR)*.55;
+          if(sq>.004){const c=Math.cos(ang+cs);if(c>.5){const lim=(R-sq)/c;if(r2>lim){x*=1+Math.min(.45,(r2-lim)/R*3);r2=Math.max(rimR*1.01,lim)}}}}
+        const k=r2/r;y*=k;z*=k;x+=w.buckle*.45*b[i+1]*Math.min(1,r/R)}
+      a[i]=x;a[i+1]=y;a[i+2]=z}
+    pos.needsUpdate=true;if(!s.tire)s.m.geometry.computeVertexNormals();s.m.geometry.boundingSphere=null;
+  }
+}
 class VehicleView{
  constructor(v,scene){
   this.v=v;this.scene=scene;this.group=new THREE.Group();scene.add(this.group);
   this.mats=vehicleMats(v.spec,v.c);this.parts={};this.debris=[];this.detached={};this.shattered={};this.lightsOn=false;
+  this.pose=new THREE.Matrix4();this.refInv=new THREE.Matrix4();this.delta=new THREE.Matrix4();this.ref=null;this.lod=false;this.hubs=new Set(v.wheels.map(w=>w.hub));
   this.buildBody();this.buildWheels();this.lastVersion=-1;this.update(0,true);
  }
  bind(x,y,z){
@@ -1034,14 +1073,32 @@ class VehicleView{
     for(let i=0;i<n;i++){const x=p.pos[i*3],y=p.pos[i*3+1],z=p.pos[i*3+2],b=this.bind(x,y,z);p.id.set(b.id,i*8);p.w.set(b.w,i*8);p.r.set(b.r,i*3);
       const hx=Math.round(x*40),hy=Math.round(y*40),hz=Math.round(z*40);
       p.j[i*3]=hash2(hx+7*hz,hy)-.5;p.j[i*3+1]=hash2(hy+13*hx,hz)-.5;p.j[i*3+2]=hash2(hz+29*hy,hx)-.5;p.sh[i]=hash2(hx*3+hy,hz*5-hy)}
-    const g=new THREE.BufferGeometry();
-    g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*3),3));
-    g.setAttribute('color',new THREE.BufferAttribute(new Float32Array(n*3).fill(1),3));
-    g.setAttribute('uv',new THREE.BufferAttribute(new Float32Array(p.uv),2));
-    g.setIndex(p.idx);
-    const m=new THREE.Mesh(g,this.mats[p.material]);m.castShadow=p.material!=='glass';m.receiveShadow=true;m.frustumCulled=false;p.mesh=m;this.group.add(m);
   }
+  this.makeBatches();
  }
+ makeBatches(){
+  const groups={};
+  for(const key in this.parts){const p=this.parts[key],m=p.material;
+    const bk=SOLID_MATS.has(m)?(p.part==='engine'||p.part==='inside'?'int':'solid'):m==='head'||m==='tail'?m+'|'+p.part:m;
+    (groups[bk]||(groups[bk]=[])).push(p)}
+  this.batches=Object.entries(groups).map(([key,parts])=>{
+    let nv=0;for(const p of parts)nv+=p.pos.length/3;
+    const pos=new Float32Array(nv*3),col=new Float32Array(nv*3).fill(1),uv=new Float32Array(nv*2),solid=key==='int'||key==='solid';
+    const b={key,parts,dirty:true,material:solid?mat('m_solid',()=>new THREE.MeshStandardMaterial({roughness:.6,metalness:.3,vertexColors:true,side:THREE.DoubleSide})):this.mats[parts[0].material]};
+    let o=0;for(const p of parts){const n=p.pos.length/3;p.off=o;p.batch=b;p.visible=true;p.arr=pos.subarray(o*3,(o+n)*3);p.col=col.subarray(o*3,(o+n)*3);uv.set(p.uv,o*2);
+      const c=solid?this.mats[p.material].color:null;p.base=c?[c.r,c.g,c.b]:[1,1,1];for(let i=0;i<n;i++)p.col.set(p.base,i*3);o+=n}
+    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(pos,3));g.setAttribute('color',new THREE.BufferAttribute(col,3));g.setAttribute('uv',new THREE.BufferAttribute(uv,2));
+    const m=new THREE.Mesh(g,b.material);m.castShadow=key==='paint'||key==='solid';m.receiveShadow=true;m.frustumCulled=false;m.matrixAutoUpdate=false;b.mesh=m;this.group.add(m);return b});
+ }
+ index(b){const idx=[];for(const p of b.parts)if(p.visible)for(const i of p.idx)idx.push(i+p.off);b.mesh.geometry.setIndex(idx);b.mesh.visible=idx.length>0&&!(b.key==='int'&&this.lod);b.dirty=false}
+ /* has the chassis changed shape since it was last skinned? (suspension hubs excluded) */
+ flexed(){const v=this.v,r=this.ref,{l,u,f}=v;if(!r)return true;
+  for(let i=0;i<v.n;i++){if(this.hubs.has(i))continue;const x=v.px[i]-v.cx,y=v.py[i]-v.cy,z=v.pz[i]-v.cz;
+    if(Math.abs(x*l[0]+y*l[1]+z*l[2]-r[i*3])>.012||Math.abs(x*u[0]+y*u[1]+z*u[2]-r[i*3+1])>.012||Math.abs(x*f[0]+y*f[1]+z*f[2]-r[i*3+2])>.012)return true}
+  return false}
+ remember(){const v=this.v,{l,u,f}=v,r=this.ref||(this.ref=new Float32Array(v.n*3));
+  for(let i=0;i<v.n;i++){const x=v.px[i]-v.cx,y=v.py[i]-v.cy,z=v.pz[i]-v.cz;r[i*3]=x*l[0]+y*l[1]+z*l[2];r[i*3+1]=x*u[0]+y*u[1]+z*u[2];r[i*3+2]=x*f[0]+y*f[1]+z*f[2]}
+  this.refInv.copy(this.pose).invert()}
  buildWheels(){
   const v=this.v,S=v.spec,c=v.c;
   const tireM=mat('tire',()=>new THREE.MeshStandardMaterial({color:0x0d0d0e,roughness:.92}));
@@ -1071,61 +1128,74 @@ class VehicleView{
     const cal=new THREE.Mesh(new THREE.BoxGeometry(.07,rimR*.5,rimR*.3),calM);cal.position.set(face-w.side*.09,0,-rimR*.62);g.add(cal);
     const strut=new THREE.Mesh(new THREE.CylinderGeometry(.04,.04,1,8),mat('strut',()=>new THREE.MeshStandardMaterial({color:0xd07018,roughness:.4,metalness:.5})));
     const arms=[0,1].map(()=>new THREE.Mesh(new THREE.CylinderGeometry(.028,.028,1,6),sharedMats.trim2||(sharedMats.trim2=new THREE.MeshStandardMaterial({color:0x222428,roughness:.5,metalness:.6}))));
-    this.group.add(g,strut,...arms);
-    return{g,spin,tire,strut,arms,flat:1};
+    mergeByMaterial(spin);
+    const soft=spin.children.map(m=>({m,base:m.geometry.attributes.position.array.slice(),tire:m.material===tireM,ver:0,key:''}));this.group.add(g,strut,...arms);
+    return{g,spin,soft,rimR,strut,arms};
   });
  }
  link(mesh,i,j){const v=this.v,a=_va.set(v.px[i],v.py[i],v.pz[i]),b=_vb.set(v.px[j],v.py[j],v.pz[j]),d=_vc.subVectors(b,a),len=d.length()||1e-3;mesh.position.addVectors(a,b).multiplyScalar(.5);mesh.scale.set(1,len,1);mesh.quaternion.setFromUnitVectors(_up,d.divideScalar(len))}
  detach(part,vel){
   if(this.detached[part])return;this.detached[part]=true;
   for(const key in this.parts){const p=this.parts[key];if(p.part!==part)continue;
-    const pos=p.mesh.geometry.attributes.position;let cx=0,cy=0,cz=0;for(let i=0;i<pos.count;i++){cx+=pos.getX(i);cy+=pos.getY(i);cz+=pos.getZ(i)}cx/=pos.count;cy/=pos.count;cz/=pos.count;
-    const g=p.mesh.geometry.clone();g.translate(-cx,-cy,-cz);const m=new THREE.Mesh(g,p.mesh.material);m.position.set(cx,cy,cz);m.castShadow=true;this.scene.add(m);
-    p.mesh.visible=false;const v=this.v;
+    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(p.arr.slice(),3));g.setAttribute('color',new THREE.BufferAttribute(p.col.slice(),3));g.setAttribute('uv',new THREE.BufferAttribute(new Float32Array(p.uv),2));g.setIndex(p.idx);
+    g.applyMatrix4(p.batch.mesh.matrix);g.computeVertexNormals();g.computeBoundingBox();const c=g.boundingBox.getCenter(new THREE.Vector3());g.translate(-c.x,-c.y,-c.z);
+    const m=new THREE.Mesh(g,p.batch.material);m.position.copy(c);m.castShadow=true;this.scene.add(m);
+    p.visible=false;p.batch.dirty=true;const v=this.v;
     this.debris.push({m,v:new THREE.Vector3(v.mvx*.7+(Math.random()-.5)*3,(v.mvy||0)+2+Math.random()*2,v.mvz*.7+(Math.random()-.5)*3),w:new THREE.Vector3(Math.random()*6-3,Math.random()*6-3,Math.random()*6-3),life:40});
   }
  }
  /* mean plastic strain of the nodes in a region of the lattice */
  region(z0,z1,side){const v=this.v;let s=0,n=0;for(const st of v.stations){if(st.z>z0+.01||st.z<z1-.01)continue;for(const ids of st.ids)for(let x=0;x<ids.length;x++){if(side===1&&x!==0)continue;if(side===-1&&x!==ids.length-1)continue;s+=v.nodeStrain[ids[x]];n++}}return s/(n||1)}
+ /* windows break when the pillars around them fold: compare roof height over the sill with its built height */
+ pillarDrop(z0,z1,side){const v=this.v,{u}=v;let worst=0;for(const st of v.stations){if(!st.roof||st.z>z0+.35||st.z<z1-.35)continue;const n=st.ids[2].length;for(let x=0;x<n;x++){if(side===1&&x!==0)continue;if(side===-1&&x!==n-1)continue;const a=st.ids[1][x],b=st.ids[2][x];
+     const h=(v.px[b]-v.px[a])*u[0]+(v.py[b]-v.py[a])*u[1]+(v.pz[b]-v.pz[a])*u[2];worst=Math.max(worst,v.local[b][1]-v.local[a][1]-h)}}return worst}
  checkParts(fx){
   const v=this.v,sh=v.shape,L=v.spec.L,front=this.region(L/2,sh.axleZ[0]-.2),rear=this.region(sh.axleZ[1]+.2,-L/2),lf=this.region(sh.cowl+.4,sh.base,1),rt=this.region(sh.cowl+.4,sh.base,-1);
   this.pop=clamp((front-.035)*9,0,1);this.trunkPop=clamp((rear-.04)*8,0,1);
   if(front>.085)this.detach('bumperF');if(rear>.085)this.detach('bumperR');if(front>.17)this.detach('hood');
   if(lf>.14){this.detach('doorL')}if(rt>.14){this.detach('doorR')}
   if(front>.07)this.broke('headL',fx),this.broke('headR',fx);if(rear>.07)this.broke('tailL'),this.broke('tailR');
-  const g=(n,val,t)=>{if(val>t&&!this.shattered[n]){this.shattered[n]=true;for(const key in this.parts){const p=this.parts[key];if(p.part===n&&p.material==='glass'){p.mesh.visible=false;if(fx){const a=p.mesh.geometry.attributes.position;for(let i=0;i<a.count;i+=2)fx.glass(a.getX(i),a.getY(i),a.getZ(i),v)}}}}};
+  const g=(n,val,t)=>{if(val>t&&!this.shattered[n]){this.shattered[n]=true;for(const key in this.parts){const p=this.parts[key];if(p.part===n&&p.material==='glass'){p.visible=false;p.batch.dirty=true;if(fx){const a=new THREE.BufferAttribute(p.arr.slice(),3);a.applyMatrix4(p.batch.mesh.matrix);for(let i=0;i<a.count;i+=2)fx.glass(a.getX(i),a.getY(i),a.getZ(i),v)}}}}};
   const top=this.region(sh.cowl,sh.base);
-  g('windshield',Math.max(top,front*.5),.035);g('rearglass',Math.max(top,rear*.6),.035);g('glassL',lf,.04);g('glassR',rt,.04);
+  const ws=this.pillarDrop(sh.cowl,sh.rf,0),rw=this.pillarDrop(sh.rr,sh.base,0),sl=this.pillarDrop(sh.rf,sh.rr,1),sr=this.pillarDrop(sh.rf,sh.rr,-1);
+  g('windshield',Math.max(top,front*.5,ws*.6),.035);g('rearglass',Math.max(top,rear*.6,rw*.6),.035);g('glassL',Math.max(lf,sl*.7),.04);g('glassR',Math.max(rt,sr*.7),.04);
  }
- broke(part){if(this.shattered[part])return;this.shattered[part]=true;for(const key in this.parts){const p=this.parts[key];if(p.part===part)p.mesh.material=sharedMats.dark}}
- reset(){for(const d of this.debris){this.scene.remove(d.m);d.m.geometry.dispose()}this.debris=[];this.detached={};this.shattered={};this.pop=this.trunkPop=0;this.opening=false;this.openAmt=0;for(const key in this.parts){const p=this.parts[key];p.mesh.visible=true;p.mesh.material=this.mats[p.material]}this.lastVersion=-1}
+ broke(part){if(this.shattered[part])return;this.shattered[part]=true;for(const key in this.parts){const p=this.parts[key];if(p.part===part)p.batch.mesh.material=sharedMats.dark}}
+ reset(){for(const d of this.debris){this.scene.remove(d.m);d.m.geometry.dispose()}this.debris=[];this.detached={};this.shattered={};this.pop=this.trunkPop=0;this.opening=false;this.openAmt=0;this.ref=null;this.lastVersion=-1;for(const key in this.parts){const p=this.parts[key];p.visible=true;p.batch.dirty=true;p.batch.mesh.material=p.batch.material}this.lastVersion=-1}
  update(dt,force,fx,world){
   const v=this.v;
   for(const d of this.debris){if(d.rest)continue;d.v.y-=PHYS.gravity*dt;d.m.position.addScaledVector(d.v,dt);d.m.rotation.x+=d.w.x*dt;d.m.rotation.y+=d.w.y*dt;d.m.rotation.z+=d.w.z*dt;
     const g=world?world.floorAt(d.m.position.x,d.m.position.z,d.m.position.y+1):0;if(d.m.position.y<g+.12){d.m.position.y=g+.12;if(Math.abs(d.v.y)<1.2&&d.v.lengthSq()<2){d.rest=true}d.v.y=Math.abs(d.v.y)*.3;d.v.x*=.75;d.v.z*=.75;d.w.multiplyScalar(.6)}}
   const want=this.opening?1:0,was=this.openAmt||0;this.openAmt=clamp(was+clamp(want-was,-dt*1.6,dt*1.6),0,1);const open=this.openAmt,moving=open!==was;
-  if(v.sleeping&&!force&&!moving&&this.lastVersion===v.damageVersion)return;
-  if(this.lastVersion!==v.damageVersion){v.assess();this.checkParts(fx);this.lastVersion=v.damageVersion;this.colorDirty=true}
+  const lod=(this.camDist||0)>28&&open===0&&v.dam.cosmetic<.15,lodBack=this.lod&&!lod;if(lod!==this.lod){this.lod=lod;for(const b of this.batches)b.dirty=true}
+  this.pose.makeBasis(_va.set(...v.l),_vb.set(...v.u),_vc.set(...v.f)).setPosition(v.cx,v.cy,v.cz);
+  const changed=this.lastVersion!==v.damageVersion;
+  if(changed){v.assess();this.checkParts(fx);this.lastVersion=v.damageVersion;this.colorDirty=true}
   const {l,u,f}=v,px=v.px,py=v.py,pz=v.pz,S=v.nodeStrain,intensity=PHYS.deform;
-  for(const key in this.parts){const p=this.parts[key];if(!p.mesh.visible&&!(p.material==='glass'&&!this.shattered[p.part]&&!this.detached[p.part]))continue;
-    const g=p.mesh.geometry,arr=g.attributes.position.array,col=g.attributes.color.array,n=arr.length/3,id=p.id,w=p.w;
+  const reskin=force||moving||changed||lodBack||this.colorDirty||this.flexed();
+  if(!reskin){this.delta.multiplyMatrices(this.pose,this.refInv);for(const b of this.batches){b.mesh.matrix.copy(this.delta);b.mesh.matrixWorldNeedsUpdate=true}}
+  else{for(const b of this.batches){b.mesh.matrix.identity();b.mesh.matrixWorldNeedsUpdate=true}
+  for(const key in this.parts){const p=this.parts[key];if(this.detached[p.part]||this.lod&&p.batch.key==='int'||!p.visible&&!(p.material==='glass'&&!this.shattered[p.part]))continue;
+    const arr=p.arr,col=p.col,n=arr.length/3,id=p.id,w=p.w,bc=p.base;
     for(let i=0;i<n;i++){let x=0,y=0,z=0,s=0;const o=i*8;
       for(let k=0;k<8;k++){const a=id[o+k],q=w[o+k];x+=q*px[a];y+=q*py[a];z+=q*pz[a];s+=q*S[a]}
       const rx=p.r[i*3],ry=p.r[i*3+1],rz=p.r[i*3+2];
       x+=l[0]*rx+u[0]*ry+f[0]*rz;y+=l[1]*rx+u[1]*ry+f[1]*rz;z+=l[2]*rx+u[2]*ry+f[2]*rz;
       if(s>.012){const a=Math.min(.11,(s-.012)*.75)*intensity;x+=p.j[i*3]*a;y+=p.j[i*3+1]*a;z+=p.j[i*3+2]*a}
       arr[i*3]=x;arr[i*3+1]=y;arr[i*3+2]=z;
-      if(this.colorDirty){const c=s>.015?1-clamp((s-.015)*5,0,.75)*(p.sh[i]>.55?1:.3):1;col[i*3]=col[i*3+1]=col[i*3+2]=c}
+      if(this.colorDirty){const c=s>.015?1-clamp((s-.015)*5,0,.75)*(p.sh[i]>.55?1:.3):1;col[i*3]=c*bc[0];col[i*3+1]=c*bc[1];col[i*3+2]=c*bc[2]}
     }
     const amt=p.part==='hood'?Math.max(this.pop,open*1.5):p.part==='trunk'?Math.max(this.trunkPop,open*1.5):0;
     if(amt>0){const sh=v.shape,hz=p.part==='hood'?sh.cowl:sh.base,h=v.world([0,sh.belt(hz),hz]),sign=p.part==='hood'?1:-1;
       for(let i=0;i<n;i++){const dx=arr[i*3]-h[0],dy=arr[i*3+1]-h[1],dz=arr[i*3+2]-h[2],along=(dx*f[0]+dy*f[1]+dz*f[2])*sign;if(along>0){const lift=along*amt*.55;arr[i*3]+=u[0]*lift;arr[i*3+1]+=u[1]*lift;arr[i*3+2]+=u[2]*lift}}}
     if(open>0){const side=p.part.endsWith('doorL')?1:p.part.endsWith('doorR')?-1:0;
       if(side){const sh=v.shape,doorF=sh.cowl-.08,hz=p.part.startsWith('rear')?doorF-Math.min(1.1,doorF-sh.base-.15):doorF;swing(arr,n,v.world([side*sh.halfW(hz),sh.floor,hz]),u,side*open*1.05)}}
-    if(p.material==='glass'&&(p.part==='glassL'||p.part==='glassR'))p.mesh.visible=!this.shattered[p.part]&&open<.05;
+    if(p.material==='glass'&&(p.part==='glassL'||p.part==='glassR')){const vis=!this.shattered[p.part]&&open<.05;if(vis!==p.visible){p.visible=vis;p.batch.dirty=true}}
     if(world&&!v.sleeping||force)clipToWorld(arr,n,v,world);
-    g.attributes.position.needsUpdate=true;if(this.colorDirty)g.attributes.color.needsUpdate=true;g.computeVertexNormals();
   }
+  for(const b of this.batches){if(b.dirty)this.index(b);if(this.lod&&b.key==='int')continue;const g=b.mesh.geometry;g.attributes.position.needsUpdate=true;if(this.colorDirty)g.attributes.color.needsUpdate=true;g.computeVertexNormals()}
+  this.remember();}
+  for(const b of this.batches)if(b.dirty)this.index(b);
   this.colorDirty=false;
   const q=_q.setFromRotationMatrix(_m.makeBasis(_va.set(...l),_vb.set(...u),_vc.set(...f)));
   this.quat=(this.quat||new THREE.Quaternion()).copy(q);
@@ -1133,7 +1203,8 @@ class VehicleView{
     o.g.position.set(px[h],py[h],pz[h]);
     o.g.quaternion.copy(this.quat).multiply(_q.setFromAxisAngle(_up,w.steerA)).multiply(_q2.setFromAxisAngle(_fwd,w.camber*w.side));
     if(w.detached){o.g.quaternion.setFromAxisAngle(_fwd,Math.PI/2*.9)}
-    o.spin.rotation.x=w.spin;o.spin.scale.set(1,w.burst?.8:1,w.burst?.8:1);
+    o.spin.rotation.x=w.spin;
+    if(force||(this.camDist||0)<26&&this.group.visible)deformWheel(o,w);
     this.link(o.strut,h,w.top);o.strut.scale.y*=.45;o.strut.position.set(px[h]+(px[w.top]-px[h])*.225,py[h]+(py[w.top]-py[h])*.225,pz[h]+(pz[w.top]-pz[h])*.225);o.strut.visible=!w.detached;
     this.link(o.arms[0],h,w.anchorF);this.link(o.arms[1],h,w.anchorR);o.arms[0].visible=!v.broken[w.armF];o.arms[1].visible=!v.broken[w.armR];
   });
@@ -1976,17 +2047,17 @@ void main(){vec3 col=texture2D(tc,v).rgb;float d=texture2D(td,v).x;
 const SAVE_KEY='softbody-sim-v1';
 const DEFAULTS={
  vehicle:'meridian',map:'country',mode:'free',custom:{},best:{},
- gfx:{preset:'medium',resScale:1,shadows:2,texq:256,aa:2,ao:true,reflections:1,draw:600,grass:.6,particles:1,motionBlur:0,vsync:true,fpsLimit:0,adaptive:true,time:-1,daySpeed:0},
+ gfx:{v:2,preset:'perf',resScale:1,shadows:1,texq:256,aa:2,ao:false,reflections:1,draw:450,grass:.3,particles:.6,motionBlur:0,vsync:true,fpsLimit:0,adaptive:true,time:-1,daySpeed:0},
  phys:{quality:'normal',hz:2000,massMul:1,suspMul:1,structK:1,structD:1,collDamage:1,tireMu:1,gravity:9.81,air:1,deform:1,detail:'high'},
  game:{trans:'auto',stall:false,steerSens:1,abs:true,tc:true,esc:true,damageMul:1,resetMode:'here',traffic:4,timeScale:1},
  audio:{master:.8,engine:.8,tires:.7,collision:.9,ambient:.6},
  cam:{mode:1,dist:1,height:1,fov:65,smooth:.6,shake:.6,sens:1,invertY:false,dragButton:0},
  debug:{nodes:false,beams:false,susp:false,coll:false,com:false,vel:false,force:false,contact:false,stats:false},
- keys:{throttle:'KeyW',brake:'KeyS',left:'KeyA',right:'KeyD',handbrake:'Space',reset:'KeyR',camera:'KeyC',vehicles:'KeyV',maps:'KeyM',pause:'Escape',shiftUp:'KeyE',shiftDown:'KeyQ',clutch:'ShiftLeft',ignition:'KeyI',lights:'KeyL',damage:'KeyB',horn:'KeyH',recover:'KeyF',slowmo:'KeyT',debug:'KeyG',spawn:'KeyN',open:'KeyO'},
+ keys:{throttle:'KeyW',brake:'KeyS',left:'KeyA',right:'KeyD',handbrake:'Space',reset:'KeyR',camera:'KeyC',vehicles:'KeyV',maps:'KeyM',pause:'Escape',shiftUp:'KeyE',shiftDown:'KeyQ',clutch:'ShiftLeft',ignition:'KeyI',lights:'KeyL',damage:'KeyB',horn:'KeyH',recover:'KeyF',slowmo:'KeyT',debug:'KeyG',spawn:'KeyN',open:'KeyO',grab:'KeyJ'},
 };
-const KEY_NAMES={throttle:'Accelerate',brake:'Brake / reverse',left:'Steer left',right:'Steer right',handbrake:'Handbrake',reset:'Reset vehicle',camera:'Change camera',vehicles:'Vehicle selector',maps:'Map selector',pause:'Pause',shiftUp:'Shift up / free-cam up',shiftDown:'Shift down / free-cam down',clutch:'Clutch',ignition:'Restart engine',lights:'Headlights',damage:'Damage inspector',horn:'Horn',recover:'Flip upright (keeps damage)',slowmo:'Slow motion',debug:'Physics debug panel',spawn:'Sandbox spawn',open:'Open / close hood, doors and trunk'};
-function loadSave(){const d=JSON.parse(JSON.stringify(DEFAULTS));try{const s=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');if(s)for(const k in s){if(d[k]&&typeof d[k]==='object')Object.assign(d[k],s[k]);else d[k]=s[k]}}catch(e){}return d}
-const PRESETS={low:{resScale:.75,shadows:0,texq:128,aa:0,ao:false,reflections:1,draw:350,grass:0,particles:.5,motionBlur:0},medium:{resScale:1,shadows:2,texq:256,aa:2,ao:true,reflections:1,draw:600,grass:.6,particles:1},high:{resScale:1,shadows:3,texq:512,aa:4,ao:true,reflections:2,draw:900,grass:1,particles:1}};
+const KEY_NAMES={throttle:'Accelerate',brake:'Brake / reverse',left:'Steer left',right:'Steer right',handbrake:'Handbrake',reset:'Reset vehicle',camera:'Change camera',vehicles:'Vehicle selector',maps:'Map selector',pause:'Pause',shiftUp:'Shift up / free-cam up',shiftDown:'Shift down / free-cam down',clutch:'Clutch',ignition:'Restart engine',lights:'Headlights',damage:'Damage inspector',horn:'Horn',recover:'Flip upright (keeps damage)',slowmo:'Slow motion',debug:'Physics debug panel',spawn:'Sandbox spawn',open:'Open / close hood, doors and trunk',grab:'Grab mode'};
+function loadSave(){const d=JSON.parse(JSON.stringify(DEFAULTS));try{const s=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');if(s&&s.gfx&&!s.gfx.v)delete s.gfx;/* older saves move to the smooth preset */if(s)for(const k in s){if(d[k]&&typeof d[k]==='object')Object.assign(d[k],s[k]);else d[k]=s[k]}}catch(e){}return d}
+const PRESETS={perf:{resScale:1,shadows:1,texq:256,aa:2,ao:false,reflections:1,draw:450,grass:.3,particles:.6,motionBlur:0},low:{resScale:.75,shadows:0,texq:128,aa:0,ao:false,reflections:1,draw:350,grass:0,particles:.5,motionBlur:0},medium:{resScale:1,shadows:2,texq:256,aa:2,ao:true,reflections:1,draw:600,grass:.6,particles:1},high:{resScale:1,shadows:3,texq:512,aa:4,ao:true,reflections:2,draw:900,grass:1,particles:1}};
 const PQUALITY={fast:{hz:1500},normal:{hz:2000},accurate:{hz:3000}};
 const CAMS=['Cockpit','Chase','Hood','Bumper','Free','Orbit','Cinematic'];
 let UID=1;
@@ -2153,7 +2224,7 @@ class Game{
  }
  configure(v){const g=this.save.game;v.aids={abs:g.abs,tc:g.tc,esc:g.esc};
   if(v.isPlayer){v.steerSens=g.steerSens;const t=g.trans==='vehicle'?v.spec.trans:g.trans;if(v.trans!==t){v.trans=t}v.autoClutch=!g.stall}}
- resize(){const w=innerWidth,h=innerHeight,dpr=Math.min(devicePixelRatio||1,1.5),k=this.save.gfx.resScale*(this.dyn||1);
+ resize(){const w=innerWidth,h=innerHeight,dpr=Math.min(devicePixelRatio||1,this.save.gfx.preset==='high'?1.5:1),k=this.save.gfx.resScale*(this.dyn||1);
   this.renderer.setPixelRatio(1);this.renderer.setSize(Math.max(1,Math.round(w*dpr*k)),Math.max(1,Math.round(h*dpr*k)),false);
   this.camera.aspect=w/h;this.camera.updateProjectionMatrix();
   this.post.resize(this.renderer.domElement.width,this.renderer.domElement.height,this.save.gfx.aa)}
@@ -2332,6 +2403,7 @@ Game.prototype.bindInput=function(){
   else if(act==='ignition'){if(v.engineDmg>=1||v.hydro>=1)this.ui.toast('Engine destroyed. Reset to repair.');else{v.stalled=false;v.we=v.idle*Math.PI/30;v.gear=0;this.ui.toast('Engine started (neutral)')}}
   else if(act==='lights'){this.lightsUser=!this.views.get(v).lightsOn}
   else if(act==='damage')this.ui.toggleDamage();
+  else if(act==='grab')this.toggleGrab();
   else if(act==='open'){const view=this.views.get(v);view.opening=!view.opening;this.ui.toast(view.opening?'Hood, doors and trunk open':'Closed up')}
   else if(act==='slowmo'){this.slow=!this.slow;this.ui.toast(this.slow?'Slow motion':'Real time')}
   else if(act==='debug')this.ui.toggleDebug();
@@ -2345,7 +2417,7 @@ Game.prototype.bindInput=function(){
  addEventListener('mousedown',e=>{this.audio.start();const code='Mouse'+e.button;
   if(this.ui&&this.ui.capturing){e.preventDefault();this.ui.capture(code);return}
   if(e.target!==this.canvas)return;
-  if(e.button===this.save.cam.dragButton){this.mouse.down=true;this.mouse.x=e.clientX;this.mouse.y=e.clientY}
+  if(e.button===this.save.cam.dragButton&&!(this.grabbing&&this.grabbing.held)){this.mouse.down=true;this.mouse.x=e.clientX;this.mouse.y=e.clientY}
   if(Object.values(this.save.keys).includes(code)){this.keys[code]=true;press(code)}});
  addEventListener('mouseup',e=>{const code='Mouse'+e.button;this.keys[code]=false;if(e.button===this.save.cam.dragButton)this.mouse.down=false});
  addEventListener('contextmenu',e=>e.preventDefault());
@@ -2470,7 +2542,7 @@ Game.prototype.frame=function(dt){
  this.updateSky(dt);
  const auto=this.night>.4,cm=this.camera.position;
  for(const [v,view] of this.views){view.lightsOn=v===this.player&&this.lightsUser!==null&&this.lightsUser!==undefined?this.lightsUser:auto&&!v.sleeping;
-   const far=Math.hypot(v.cx-cm.x,v.cz-cm.z)>this.save.gfx.draw;view.group.visible=!far;if(!far)view.update(playing?sdt:0,false,this.fx,this.world)}
+   const far=Math.hypot(v.cx-cm.x,v.cz-cm.z)>this.save.gfx.draw;view.camDist=Math.hypot(v.cx-cm.x,v.cz-cm.z);view.group.visible=!far&&(view.camDist<20||this.inView(v));if(!far)view.update(playing?sdt:0,false,this.fx,this.world)}
  if(this.state==='menu'){const s=this.map.spawn(),a=this.simRealT=(this.simRealT||0)+dt*.12,p=this.player;this.camera.position.set(p.cx+Math.sin(a)*8.5,p.cy+2,p.cz+Math.cos(a)*8.5);this.camera.lookAt(p.cx,p.cy+.2,p.cz)}
  else if(!this.paused)this.updateCamera(dt);
  const v=this.player,view=this.views.get(v);
@@ -2487,13 +2559,14 @@ Game.prototype.frame=function(dt){
  this.post.render(this.scene,this.camera,{ao:this.save.gfx.ao,blur:playing?this.save.gfx.motionBlur:0,exposure:this.exposure});
  if(this.ui)this.ui.hud(dt);
 };
+Game.prototype.inView=function(v){const s=this._sph||(this._sph=new THREE.Sphere());if(!this._fr)return true;s.center.set(v.cx,v.cy,v.cz);s.radius=v.radius+1;return this._fr.intersectsSphere(s)};
 Game.prototype.adapt=function(){
  if(!this.save.gfx.adaptive||this.state!=='play'||this.paused||document.hidden){return}
- const cap=this.save.gfx.fpsLimit||60,old=this.dyn;
- if(this.fps<Math.min(40,cap*.75))this.slowN=(this.slowN||0)+1;else this.slowN=0;
- if(this.fps>Math.min(56,cap*.95))this.fastN=(this.fastN||0)+1;else this.fastN=0;
- if(this.slowN>=4){this.dyn=Math.max(.6,this.dyn-.1);this.slowN=0}
- if(this.fastN>=10){this.dyn=Math.min(1,this.dyn+.1);this.fastN=0}
+ const cap=Math.min(60,this.save.gfx.fpsLimit||60),old=this.dyn;
+ if(this.fps<cap*.92)this.slowN=(this.slowN||0)+1;else this.slowN=0;
+ if(this.fps>cap*.97)this.fastN=(this.fastN||0)+1;else this.fastN=0;
+ if(this.slowN>=2){this.dyn=Math.max(.55,this.dyn-.1);this.slowN=0}
+ if(this.fastN>=12){this.dyn=Math.min(1,this.dyn+.05);this.fastN=0}
  if(old!==this.dyn)this.resize();
 };
 Game.prototype.run=function(){
@@ -2613,7 +2686,7 @@ class UI{
   const select=(sec,k,label,opts,o={})=>el('label',{class:'row'},el('span',{},label),el('select',{onchange:e=>{S[sec][k]=opts[e.target.selectedIndex][0];if(o.fn)o.fn();apply(o.rebuild);this.open('settings',false)}},opts.map(x=>el('option',{selected:S[sec][k]===x[0]},x[1]))));
   const pct=x=>Math.round(x*100)+'%';
   const T={
-   Graphics:()=>[select('gfx','preset','Render quality preset',[['low','Low'],['medium','Medium'],['high','High'],['custom','Custom']],{fn:()=>Object.assign(S.gfx,PRESETS[S.gfx.preset]||{})}),
+   Graphics:()=>[select('gfx','preset','Render quality preset',[['perf','Smooth (60 fps, default)'],['low','Low'],['medium','Medium'],['high','High'],['custom','Custom']],{fn:()=>Object.assign(S.gfx,PRESETS[S.gfx.preset]||{})}),
     range('gfx','resScale','Resolution scale',.5,1.5,.05,pct),check('gfx','adaptive','Adaptive resolution'),select('gfx','shadows','Shadow quality',[[0,'Off'],[1,'Low'],[2,'Medium'],[3,'High']]),
     select('gfx','texq','Texture quality (next map load)',[[128,'Low'],[256,'Medium'],[512,'High']]),select('gfx','aa','Anti-aliasing',[[0,'Off'],[2,'MSAA 2×'],[4,'MSAA 4×']]),check('gfx','ao','Ambient occlusion'),
     select('gfx','reflections','Reflections',[[0,'Off'],[1,'Sky'],[2,'Sky + live car reflections']],{fn:()=>setTimeout(()=>{for(const view of g.views.values())g.setEnv(view)},0)}),
@@ -2745,6 +2818,130 @@ Game.prototype.machineCmd=function(name,cmd){
     ['Spawn one',()=>g.spawnDummy(1)],['Spawn 5',()=>g.spawnDummy(5)],['Clear',()=>g.clearDummies()]]),
    row('Cars',[['Fresh parked cars',()=>{for(const m of g.world.machines)g.world.runMachine(m,'open');g.labCars()}]]));
  };
+})();
+/* ===== grab mode: pull, lift, throw or press on any car by its grab points ===== */
+const GRAB_POWER={gentle:{f:1.2,label:'Gentle'},strong:{f:3.5,label:'Strong'},crusher:{f:11,label:'Crusher'}};
+
+/* nodes that share the hand's force, so it spreads like a palm and not a needle */
+function grabCluster(v,node){
+  if(v.kind[node]===2)return{ids:[node],w:[1]};
+  const d=[];for(let i=0;i<v.n;i++){if(v.kind[i]!==0)continue;const q=Math.hypot(v.local[i][0]-v.local[node][0],v.local[i][1]-v.local[node][1],v.local[i][2]-v.local[node][2]);d.push([q,i])}
+  d.sort((a,b)=>a[0]-b[0]);const ids=d.filter((e,k)=>k<6||e[0]<.62&&k<12);let sum=0;const w=ids.map(e=>{const q=1.1-Math.min(1,e[0]);sum+=q;return q});
+  return{ids:ids.map(e=>e[1]),w:w.map(q=>q/sum)};
+}
+PhysWorld.prototype.applyGrab=function(v){
+  const G=this.grab,{ids,w}=G;let cx=0,cy=0,cz=0,ux=0,uy=0,uz=0;
+  for(let k=0;k<ids.length;k++){const i=ids[k],q=w[k];cx+=q*v.px[i];cy+=q*v.py[i];cz+=q*v.pz[i];ux+=q*v.vx[i];uy+=q*v.vy[i];uz+=q*v.vz[i]}
+  const M=v.massTotal,max=M*9.81*G.power,k=max/.45,d=1.1*Math.sqrt(k*(G.press?M*.3:M));
+  let X,Y,Z;
+  if(G.press){ /* a ram moving straight down at a steady speed */
+    G.ty=Math.max(G.ty-G.speed/PHYS.hz,G.floor);X=0;Z=0;Y=Math.min(0,k*(G.ty-cy)-d*(uy+G.speed))}
+  else{X=k*(G.tx-cx)-d*ux;Y=k*(G.ty-cy)-d*uy;Z=k*(G.tz-cz)-d*uz}
+  const F=Math.hypot(X,Y,Z);if(F>max){const s=max/F;X*=s;Y*=s;Z*=s}
+  G.force=Math.min(F,max);G.px=cx;G.py=cy;G.pz=cz;
+  for(let j=0;j<ids.length;j++){const i=ids[j],q=w[j];v.fx[i]+=q*X;v.fy[i]+=q*Y;v.fz[i]+=q*Z}
+};
+
+/* the points on a car that can be grabbed: corners, edges, sills, roof, centres and the four wheels */
+function grabPoints(v){
+  if(v._grabPts)return v._grabPts;
+  const st=v.stations,n=st.length,last=v.NX-1,mid=last/2,set=new Set();
+  const pick=[0,Math.round((n-1)*.2),Math.round((n-1)*.4),Math.round((n-1)*.6),Math.round((n-1)*.8),n-1];
+  for(const i of pick){const s=st[i];for(const y of[0,1])for(const x of[0,last])set.add(s.ids[y][x]);if(s.roof){set.add(s.ids[2][0]);set.add(s.ids[2][last]);set.add(s.ids[2][mid])}else set.add(s.ids[1][mid])}
+  const roof=st.filter(s=>s.roof);for(const s of roof){set.add(s.ids[2][0]);set.add(s.ids[2][mid]);set.add(s.ids[2][last])}
+  for(const s of[st[0],st[n-1]]){set.add(s.ids[0][mid]);set.add(s.ids[1][mid])}
+  for(const w of v.wheels)set.add(w.hub);
+  return v._grabPts=[...set];
+}
+
+Game.prototype.toggleGrab=function(){
+  const g=this.grabbing||(this.grabbing=this.initGrab());g.on=!g.on;g.panel.style.display=g.on?'flex':'none';g.btn.classList.toggle('on',g.on);
+  if(!g.on){this.endGrab();g.pts.visible=false;g.hi.visible=false}
+  else if(this.ui)this.ui.toast('Grab mode: drag a dot to pull. Right-click and hold to press down.');
+};
+Game.prototype.initGrab=function(){
+  const dot=(color,ring)=>canvasTex(64,64,c=>{c.clearRect(0,0,64,64);c.beginPath();c.arc(32,32,ring?27:22,0,7);c.fillStyle=color;if(!ring)c.fill();c.lineWidth=ring?8:6;c.strokeStyle=ring?color:'#111';c.stroke()});
+  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(new Float32Array(3*2048),3));
+  const pts=new THREE.Points(geo,new THREE.PointsMaterial({map:dot('#ffb020'),size:11,sizeAttenuation:false,transparent:true,alphaTest:.1,depthTest:false,depthWrite:false}));
+  const hg=new THREE.BufferGeometry();hg.setAttribute('position',new THREE.BufferAttribute(new Float32Array(3),3));
+  const hi=new THREE.Points(hg,new THREE.PointsMaterial({map:dot('#ffffff',true),size:30,sizeAttenuation:false,transparent:true,depthTest:false,depthWrite:false}));
+  const lg=new THREE.BufferGeometry();lg.setAttribute('position',new THREE.BufferAttribute(new Float32Array(6),3));
+  const line=new THREE.Line(lg,new THREE.LineBasicMaterial({color:0xffb020,depthTest:false}));
+  for(const o of[pts,hi,line]){o.frustumCulled=false;o.renderOrder=999;o.visible=false;this.scene.add(o)}
+  const panel=document.createElement('div');panel.id='grabbar';
+  panel.style.cssText='position:fixed;left:50%;top:12px;transform:translateX(-50%);display:none;gap:6px;align-items:center;background:rgba(12,14,18,.82);color:#fff;padding:8px 12px;border-radius:8px;font:13px system-ui,sans-serif;z-index:20;white-space:nowrap';
+  const label=document.createElement('span');label.textContent='Grab strength';panel.appendChild(label);
+  const g={btn:{classList:{toggle(){}}},on:false,power:'strong',press:false,held:null,pts,hi,line,panel,label,mx:-1,my:-1,cand:null};
+  const mkBtn=(text,fn)=>{const b=document.createElement('button');b.textContent=text;b.style.cssText='border:0;border-radius:5px;padding:5px 10px;cursor:pointer;background:#333a45;color:#fff';b.onclick=e=>{fn();b.blur()};panel.appendChild(b);return b};
+  const sel=[];const paint=()=>{for(const [b,on] of sel)b.style.background=on()?'#f07c12':'#333a45'};
+  for(const key in GRAB_POWER)sel.push([mkBtn(GRAB_POWER[key].label,()=>{g.power=key;paint()}),()=>g.power===key]);
+  sel.push([mkBtn('Left click presses down',()=>{g.press=!g.press;paint()}),()=>g.press]);
+  mkBtn('Done (J)',()=>this.toggleGrab());paint();document.body.appendChild(panel);
+  return g;
+};
+Game.prototype.grabScreen=function(v,i,out){out.set(v.px[i],v.py[i],v.pz[i]).project(this.camera);const r=this.canvas.getBoundingClientRect();return out.z<1?[(out.x*.5+.5)*r.width+r.left,(.5-out.y*.5)*r.height+r.top,out.z]:null};
+Game.prototype.grabPick=function(x,y){
+  let best=null,bs=30;const p=new THREE.Vector3(),cam=this.camera.position;
+  for(const v of this.world.vehicles){if(Math.hypot(v.cx-cam.x,v.cz-cam.z)>60)continue;
+    for(const i of grabPoints(v)){const s=this.grabScreen(v,i,p);if(!s)continue;
+      const score=Math.hypot(s[0]-x,s[1]-y)+Math.hypot(v.px[i]-cam.x,v.py[i]-cam.y,v.pz[i]-cam.z)*.35;if(Math.hypot(s[0]-x,s[1]-y)<28&&score<bs+10){if(!best||score<best.score)best={v,i,score}}}}
+  return best;
+};
+Game.prototype.startGrab=function(x,y,press){
+  const c=this.grabPick(x,y);if(!c)return false;const g=this.grabbing,{v,i}=c,cl=grabCluster(v,i);
+  let cx=0,cy=0,cz=0;cl.ids.forEach((n,k)=>{cx+=v.px[n]*cl.w[k];cy+=v.py[n]*cl.w[k];cz+=v.pz[n]*cl.w[k]});
+  const dist=this.camera.position.distanceTo(new THREE.Vector3(cx,cy,cz)),power=GRAB_POWER[g.power].f;
+  this.world.grab={v,ids:cl.ids,w:cl.w,tx:cx,ty:cy,tz:cz,px:cx,py:cy,pz:cz,press,power,speed:power>5?.7:.4,floor:this.world.floorAt(cx,cz,cy)-.3,force:0};
+  g.held={v,i,dist,start:[x,y],at:[cx,cy,cz],press};g.mx=x;g.my=y;v.sleeping=false;v.stillT=0;
+  return true;
+};
+Game.prototype.endGrab=function(){const g=this.grabbing;if(g){g.held=null;g.line.visible=false}this.world.grab=null};
+Game.prototype.updateGrab=function(){
+  const g=this.grabbing;if(!g||!g.on)return;
+  const G=this.world.grab;
+  if(g.held&&(!G||!this.world.vehicles.includes(G.v)))this.endGrab();
+  if(this.state!=='play'){this.endGrab();g.pts.visible=g.hi.visible=false;return}
+  if(g.held&&!g.held.press){ /* drag in the plane facing the camera; the mouse wheel pushes and pulls */
+    const r=this.canvas.getBoundingClientRect(),ray=new THREE.Vector3((g.mx-r.left)/r.width*2-1,1-(g.my-r.top)/r.height*2,.5).unproject(this.camera).sub(this.camera.position).normalize();
+    const fwd=this.camera.getWorldDirection(new THREE.Vector3()),t=g.held.dist/Math.max(.2,ray.dot(fwd)/Math.max(.2,g.held.depth||(g.held.depth=ray.dot(fwd))));
+    const p=ray.multiplyScalar(t).add(this.camera.position);
+    G.tx=p.x;G.tz=p.z;G.ty=Math.max(p.y,this.world.floorAt(p.x,p.z,p.y+1)+.05)}
+  const cam=this.camera.position,a=g.pts.geometry.attributes.position.array;let n=0;
+  for(const v of this.world.vehicles){if(Math.hypot(v.cx-cam.x,v.cz-cam.z)>35)continue;for(const i of grabPoints(v)){if(n>=2048)break;a[n*3]=v.px[i];a[n*3+1]=v.py[i];a[n*3+2]=v.pz[i];n++}}
+  g.pts.geometry.setDrawRange(0,n);g.pts.geometry.attributes.position.needsUpdate=true;g.pts.visible=n>0;
+  const c=g.held?g.held:g.mx>=0?this.grabPick(g.mx,g.my):null;
+  if(c){const h=g.hi.geometry.attributes.position;h.setXYZ(0,c.v.px[c.i],c.v.py[c.i],c.v.pz[c.i]);h.needsUpdate=true}g.hi.visible=!!c;
+  this.canvas.style.cursor=g.held?'grabbing':c?'grab':'';
+  if(g.held){const l=g.line.geometry.attributes.position;l.setXYZ(0,G.px,G.py,G.pz);l.setXYZ(1,G.press?G.px:G.tx,G.press?G.py+1.2:G.ty,G.press?G.pz:G.tz);l.needsUpdate=true;g.line.visible=true}
+  const t=G?'Force '+(G.force/9810).toFixed(1)+' t':'Grab strength';if(g.label.textContent!==t)g.label.textContent=t;
+};
+(function(){
+  const bind=Game.prototype.bindInput;
+  Game.prototype.bindInput=function(){
+    /* registered before the game's own handlers so a grab does not also swing the camera */
+    addEventListener('mousedown',e=>{const g=this.grabbing;if(!g||!g.on||this.state!=='play'||this.paused||e.target!==this.canvas||e.button===1)return;
+      if(this.startGrab(e.clientX,e.clientY,e.button===2||g.press)){e.preventDefault();e.stopImmediatePropagation()}},true);
+    addEventListener('mousemove',e=>{const g=this.grabbing;if(g){g.mx=e.clientX;g.my=e.clientY}});
+    addEventListener('mouseup',()=>{if(this.grabbing&&this.grabbing.held)this.endGrab()});
+    addEventListener('blur',()=>this.endGrab());
+    addEventListener('wheel',e=>{const g=this.grabbing;if(g&&g.held&&!g.held.press){e.preventDefault();e.stopImmediatePropagation();g.held.dist=clamp(g.held.dist*(1-e.deltaY*.001),2,60)}},{capture:true,passive:false});
+    bind.call(this);
+  };
+  const frame=Game.prototype.frame;
+  Game.prototype.frame=function(dt){
+    if(this.grabbing&&this.grabbing.held&&!this.paused){ /* hold the camera still while dragging, so the car does not chase the pointer */
+      const uc=this.updateCamera;this.updateCamera=()=>{};this.updateGrab();frame.call(this,dt);this.updateCamera=uc;return}
+    this.updateGrab();frame.call(this,dt);
+  };
+  const init=Game.prototype.loadMap;
+  Game.prototype.loadMap=function(...a){this.endGrab&&this.world&&this.endGrab();return init.apply(this,a)};
+  const hud=UI.prototype.hud;
+  UI.prototype.hud=function(dt){const g=this.g||this.game||window.game;
+    if(!this.grabBtn){const b=this.grabBtn=document.createElement('button');b.textContent='Grab (J)';b.id='grabbtn';
+      b.style.cssText='position:fixed;right:14px;top:58px;z-index:15;border:1px solid #555;border-radius:6px;padding:7px 12px;background:rgba(20,22,28,.8);color:#fff;cursor:pointer;font:13px system-ui,sans-serif';
+      b.onclick=()=>{g.toggleGrab();b.blur()};document.body.appendChild(b);const s=document.createElement('style');s.textContent='#grabbtn.on{background:#f07c12!important}';document.head.appendChild(s)}
+    this.grabBtn.style.display=g.state==='play'?'':'none';if(g.grabbing)this.grabBtn.classList.toggle('on',g.grabbing.on);
+    return hud.call(this,dt)};
 })();
 
 </script>
